@@ -11,7 +11,7 @@
   },
   "license": "MIT",
   "engines": {
-    "orca": ">=1.4.259"
+    "orca": ">=1.4.291"
   },
   "pluginApi": 1,
   "main": "src/worker.ts",
@@ -22,7 +22,8 @@
         "title": "TokenLens for Orca",
         "icon": "gauge",
         "entry": "src/panel/index.html",
-        "ui": "html"
+        "ui": "html",
+        "whenHidden": "keep"
       }
     ],
     "commands": [

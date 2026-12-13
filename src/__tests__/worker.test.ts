@@ -53,6 +53,10 @@ describe('Worker integration with Orca mockHost', () => {
         const filtered = await worker.request('powertools.getSnapshot', { scope: 'all', agentFilter })
         assert.equal(filtered.agentFilter, agentFilter)
         assert.equal(filtered.scope, 'all')
+        const reopened = await worker.request('powertools.getSnapshot', {})
+        assert.equal(reopened.scope, 'all')
+        assert.equal(reopened.agentFilter, agentFilter)
+        assert.equal(reopened.updatedAt, filtered.updatedAt)
       }
       assert.equal(host.callsOf('agent.listSessions').length, reads)
 

@@ -109,7 +109,7 @@ function bootPanel(): void {
     try {
       const next = await orca.plugin.request(
         opts?.forceRefresh ? 'powertools.refresh' : 'powertools.getSnapshot',
-        {
+        !snapshot && !opts?.forceRefresh ? {} : {
           scope: opts?.scope ?? snapshot?.scope ?? 'workspace',
           agentFilter: opts?.agentFilter ?? snapshot?.agentFilter ?? 'all',
           selectedSessionKey:

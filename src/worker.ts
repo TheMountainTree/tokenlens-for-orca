@@ -363,6 +363,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }),
 
     orca.panels.handle('powertools.getSnapshot', async (input) => {
+      // A remounted page can reuse the previous view without rebuilding the overview.
+      if (latestSnapshot && !input?.forceRefresh && input?.scope === undefined &&
+          input?.agentFilter === undefined && input?.selectedSessionKey === undefined) {
+        return latestSnapshot
+      }
       applyQuerySelection(input)
       if (data && !input?.forceRefresh) {
         const snapshot = project(data, false)
@@ -433,7 +438,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   }
 
-  await refreshAll({ forceQuotas: false, broadcastPanel: false })
+  // Register handlers immediately. A cold panel request joins the same in-flight build.
+  void refreshAll({ forceQuotas: false, broadcastPanel: false }).catch(() => {
+    if (disposed) return
+    orca.log('Initial snapshot failed; retrying on the next poll')
+    scheduleNextPoll(3, true)
+  })
 }
 
 export function deactivate(): void {
