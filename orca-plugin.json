@@ -3,9 +3,9 @@
   "manifestVersion": 2,
   "execution": "trusted-worker",
   "id": "agy-codex-powertools",
-  "name": "Powertools (AGY & Codex)",
+  "name": "TokenLens for Orca",
   "version": "0.1.0",
-  "description": "Local, read-only Context window breakdown, KV cache health & drop alerts, per-turn request telemetry, 5h/7d pacing quotas, and usage overview for Antigravity and Codex.",
+  "description": "Monitor Codex and Antigravity sessions in Orca with estimated context composition, KV cache diagnostics, request timing, quotas and usage trends.",
   "author": {
     "name": "Local Workspace"
   },
@@ -19,7 +19,7 @@
     "panels": [
       {
         "id": "powertools",
-        "title": "Powertools",
+        "title": "TokenLens for Orca",
         "icon": "gauge",
         "entry": "src/panel/index.html",
         "ui": "html"
@@ -28,7 +28,7 @@
     "commands": [
       {
         "id": "powertools.refresh",
-        "title": "Powertools: Refresh Context, KV & Quotas",
+        "title": "TokenLens for Orca: Refresh Context, KV & Quotas",
         "when": "global"
       }
     ],

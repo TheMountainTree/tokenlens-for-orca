@@ -85,7 +85,7 @@ export interface PanelStrings {
 }
 
 const ZH_CN: PanelStrings = {
-  title: 'Powertools · AGY & Codex',
+  title: 'TokenLens for Orca',
   refresh: '刷新',
   tabs: {
     context: '上下文 / KV',
@@ -165,11 +165,11 @@ const ZH_CN: PanelStrings = {
   daily7dTitle: '近 7 天 AGY vs Codex 用量',
   byAgentTitle: '双引擎对比',
   topModelsTitle: '常用模型排行',
-  offlineNote: '纯本地只读 · 零联网 · 费用为内置参考价估算'
+  offlineNote: '本地会话只读 · 额度来自 Orca 或日志 · 费用为估算值'
 }
 
 const EN: PanelStrings = {
-  title: 'Powertools · AGY & Codex',
+  title: 'TokenLens for Orca',
   refresh: 'Refresh',
   tabs: {
     context: 'Context & KV',
@@ -249,7 +249,7 @@ const EN: PanelStrings = {
   daily7dTitle: '7-Day AGY vs Codex Volume',
   byAgentTitle: 'Engine Comparison',
   topModelsTitle: 'Top Models',
-  offlineNote: '100% Local Read-Only · Offline · Reference Pricing'
+  offlineNote: 'Read-only session data · Quotas from Orca or logs · Estimated costs'
 }
 
 export function getStrings(locale: PanelLocale): PanelStrings {
