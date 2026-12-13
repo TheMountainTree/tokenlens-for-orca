@@ -1,0 +1,927 @@
+import type {} from 'orca/frame'
+import type {
+  AgentFilter,
+  ContextCategory,
+  OverviewPeriod,
+  PanelTab,
+  PowertoolsSnapshot,
+  QuotaBucketItem,
+  RequestFilter,
+  ScopeFilter,
+  SessionDetail
+} from '../protocol'
+import { createContextRingSvg, createDaily7dSvg, createDualTurnChartSvg } from './charts'
+import {
+  formatCost,
+  formatCountdown,
+  formatTokensShort,
+  getStrings,
+  type PanelStrings,
+  resolvePanelLocale
+} from './i18n'
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  if (text !== undefined) node.textContent = text
+  return node
+}
+
+function makeBadge(text: string, variant?: 'agy' | 'codex' | 'warn' | 'danger' | 'ok'): HTMLSpanElement {
+  return el('span', variant ? `pt-badge pt-badge-${variant}` : 'pt-badge', text)
+}
+
+function makeMetaPair(label: string, valueText: string, valueClass?: string): HTMLDivElement {
+  const row = el('div', 'pt-meta-pair')
+  row.appendChild(el('span', undefined, label))
+  const val = el('strong', valueClass ? `pt-mono ${valueClass}` : 'pt-mono', valueText)
+  row.appendChild(val)
+  return row
+}
+
+function formatTimeShort(ms: number): string {
+  const d = new Date(ms)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  const ss = String(d.getSeconds()).padStart(2, '0')
+  return `${hh}:${mm}:${ss}`
+}
+
+function toneColorForCategory(tone: ContextCategory['tone']): string {
+  switch (tone) {
+    case 'cached':
+      return 'var(--pt-cached)'
+    case 'uncached':
+      return 'var(--pt-uncached)'
+    case 'output':
+      return 'var(--pt-warn)'
+    case 'active':
+      return 'var(--orca-primary)'
+    case 'free':
+    default:
+      return 'var(--orca-border)'
+  }
+}
+
+function segClassForCategory(tone: ContextCategory['tone']): string {
+  switch (tone) {
+    case 'cached':
+      return 'pt-seg-cached'
+    case 'uncached':
+      return 'pt-seg-uncached'
+    case 'output':
+      return 'pt-seg-output'
+    case 'active':
+      return 'pt-seg-active'
+    case 'free':
+    default:
+      return 'pt-seg-free'
+  }
+}
+
+function bootPanel(): void {
+  const container = document.getElementById('app')
+  if (!container) return
+  const root = container
+
+  const locale = resolvePanelLocale(typeof orca !== 'undefined' ? orca.locale : navigator.language)
+  const msg = getStrings(locale)
+
+  let activeTab: PanelTab = 'context'
+  let overviewPeriod: OverviewPeriod = 'day'
+  let reqFilter: RequestFilter = 'all'
+  let snapshot: PowertoolsSnapshot | null = null
+  let exportFeedback = ''
+  let pendingExport: { sessionKey: string; filename: string; markdown: string } | null = null
+  let requestId = 0
+
+  async function requestSnapshot(opts?: {
+    scope?: ScopeFilter
+    agentFilter?: AgentFilter
+    selectedSessionKey?: string | null
+    forceRefresh?: boolean
+  }): Promise<void> {
+    const id = ++requestId
+    try {
+      const next = await orca.plugin.request(
+        opts?.forceRefresh ? 'powertools.refresh' : 'powertools.getSnapshot',
+        {
+          scope: opts?.scope ?? snapshot?.scope ?? 'workspace',
+          agentFilter: opts?.agentFilter ?? snapshot?.agentFilter ?? 'all',
+          selectedSessionKey:
+            opts && 'selectedSessionKey' in opts
+              ? opts.selectedSessionKey
+              : snapshot?.selectedSessionKey,
+          forceRefresh: Boolean(opts?.forceRefresh)
+        }
+      )
+      if (id !== requestId || (snapshot && snapshot.updatedAt > next.updatedAt)) return
+      snapshot = next
+      render()
+    } catch (err) {
+      if (id !== requestId) return
+      exportFeedback = err instanceof Error ? err.message : String(err)
+      render()
+    }
+  }
+
+  async function saveMarkdownWithGesture(suggestedName: string, data: string): Promise<void> {
+    if (!orca.files) {
+      exportFeedback = msg.exportFailed
+      render()
+      return
+    }
+    const res = await orca.files.saveAs({
+      suggestedName,
+      mimeType: 'text/markdown',
+      data
+    })
+    pendingExport = null
+    exportFeedback = res.status === 'saved' ? msg.exportSaved : msg.exportCancelled
+    render()
+  }
+
+  async function handleExportClick(sessionKey: string): Promise<void> {
+    if (pendingExport && pendingExport.sessionKey === sessionKey) {
+      try {
+        await saveMarkdownWithGesture(pendingExport.filename, pendingExport.markdown)
+      } catch {
+        exportFeedback = msg.exportFailed
+        render()
+      }
+      return
+    }
+
+    try {
+      const res = await orca.plugin.request('powertools.exportMarkdown', { sessionKey })
+      if (!res.ok) {
+        exportFeedback = res.error || msg.exportFailed
+        render()
+        return
+      }
+      pendingExport = { sessionKey, filename: res.filename, markdown: res.markdown }
+      try {
+        await saveMarkdownWithGesture(res.filename, res.markdown)
+      } catch {
+        // User activation expired across async RPC; next click calls saveAs immediately
+        exportFeedback = msg.exportSaveReady
+        render()
+      }
+    } catch {
+      exportFeedback = msg.exportFailed
+      render()
+    }
+  }
+
+  function buildHeader(): HTMLElement {
+    const header = el('header', 'pt-header')
+    const top = el('div', 'pt-header-top')
+
+    const brand = el('div', 'pt-brand')
+    brand.appendChild(el('span', 'pt-brand-dot'))
+    brand.appendChild(el('span', undefined, msg.title))
+    top.appendChild(brand)
+
+    const actions = el('div', 'pt-header-actions')
+    if (exportFeedback) {
+      actions.appendChild(el('span', 'pt-feedback', exportFeedback))
+    }
+    const refreshBtn = el('button', 'pt-btn', `↻ ${msg.refresh}`)
+    refreshBtn.type = 'button'
+    refreshBtn.addEventListener('click', () => {
+      exportFeedback = ''
+      void requestSnapshot({ forceRefresh: true })
+    })
+    actions.appendChild(refreshBtn)
+    top.appendChild(actions)
+    header.appendChild(top)
+
+    const tabs = el('nav', 'pt-tabs')
+    const tabEntries: Array<[PanelTab, string]> = [
+      ['context', msg.tabs.context],
+      ['requests', msg.tabs.requests],
+      ['quotas', msg.tabs.quotas],
+      ['overview', msg.tabs.overview]
+    ]
+    for (const [id, label] of tabEntries) {
+      const btn = el('button', activeTab === id ? 'pt-tab is-active' : 'pt-tab', label)
+      btn.type = 'button'
+      btn.addEventListener('click', () => {
+        activeTab = id
+        render()
+      })
+      tabs.appendChild(btn)
+    }
+    header.appendChild(tabs)
+
+    return header
+  }
+
+  function buildSessionToolbar(snap: PowertoolsSnapshot): HTMLElement {
+    const bar = el('div', 'pt-toolbar')
+    const row = el('div', 'pt-chip-row')
+
+    // Scope switcher
+    const scopeGroup = el('div', 'pt-segmented')
+    const scopes: Array<[ScopeFilter, string]> = [
+      ['workspace', msg.scopeWorkspace],
+      ['all', msg.scopeAll]
+    ]
+    for (const [sc, label] of scopes) {
+      const b = el('button', snap.scope === sc ? 'pt-seg-btn is-active' : 'pt-seg-btn', label)
+      b.type = 'button'
+      b.addEventListener('click', () => {
+        pendingExport = null
+        exportFeedback = ''
+        void requestSnapshot({ scope: sc, selectedSessionKey: null })
+      })
+      scopeGroup.appendChild(b)
+    }
+    row.appendChild(scopeGroup)
+
+    // Agent filter
+    const agentGroup = el('div', 'pt-segmented')
+    const engines: Array<[AgentFilter, string]> = [
+      ['all', msg.filterAll],
+      ['antigravity', msg.filterAgy],
+      ['codex', msg.filterCodex]
+    ]
+    for (const [ag, label] of engines) {
+      const b = el('button', snap.agentFilter === ag ? 'pt-seg-btn is-active' : 'pt-seg-btn', label)
+      b.type = 'button'
+      b.addEventListener('click', () => {
+        pendingExport = null
+        exportFeedback = ''
+        void requestSnapshot({ agentFilter: ag, selectedSessionKey: null })
+      })
+      agentGroup.appendChild(b)
+    }
+    row.appendChild(agentGroup)
+    bar.appendChild(row)
+
+    if (snap.sessions.length > 0) {
+      const sRow = el('div', 'pt-session-row')
+      const select = el('select', 'pt-select')
+      for (const s of snap.sessions) {
+        const opt = document.createElement('option')
+        opt.value = s.sessionKey
+        const tag = s.agent === 'antigravity' ? 'AGY' : 'CDX'
+        const auxTag = s.isAuxiliary ? ' [Aux]' : ''
+        const liveDot = s.running ? '● ' : ''
+        const pct = s.contextPercent !== null ? ` · ${Math.round(s.contextPercent)}%` : ''
+        opt.textContent = `${liveDot}[${tag}] ${s.title}${auxTag}${pct}`
+        if (s.sessionKey === snap.selectedSessionKey) opt.selected = true
+        select.appendChild(opt)
+      }
+      select.addEventListener('change', () => {
+        pendingExport = null
+        exportFeedback = ''
+        void requestSnapshot({ selectedSessionKey: select.value })
+      })
+      sRow.appendChild(select)
+
+      const active = snap.activeSession?.summary
+      if (active?.terminalId) {
+        const focusBtn = el('button', 'pt-btn', '↗')
+        focusBtn.type = 'button'
+        focusBtn.title = msg.focusTerminal
+        focusBtn.addEventListener('click', () => {
+          void orca.plugin.request('powertools.focusTerminal', { terminalId: active.terminalId! })
+        })
+        sRow.appendChild(focusBtn)
+      }
+
+      if (active) {
+        const isReady = pendingExport?.sessionKey === active.sessionKey
+        const expBtn = el(
+          'button',
+          isReady ? 'pt-btn pt-btn-primary' : 'pt-btn',
+          isReady ? msg.exportSaveReady : msg.exportMd
+        )
+        expBtn.type = 'button'
+        expBtn.addEventListener('click', () => {
+          void handleExportClick(active.sessionKey)
+        })
+        sRow.appendChild(expBtn)
+      }
+      bar.appendChild(sRow)
+    }
+
+    return bar
+  }
+
+  function renderEmptySessions(snap: PowertoolsSnapshot): HTMLElement {
+    const box = el('div', 'pt-empty')
+    box.appendChild(el('div', 'pt-empty-title', msg.noSessionsTitle))
+    box.appendChild(el('div', undefined, msg.noSessionsHint))
+    if (snap.scope === 'workspace') {
+      const btn = el('button', 'pt-btn pt-btn-primary', msg.switchToAll)
+      btn.type = 'button'
+      btn.addEventListener('click', () => {
+        void requestSnapshot({ scope: 'all', selectedSessionKey: null })
+      })
+      box.appendChild(btn)
+    }
+    return box
+  }
+
+  function renderContextTab(snap: PowertoolsSnapshot, detail: SessionDetail, s: PanelStrings): HTMLElement[] {
+    const cards: HTMLElement[] = []
+    const sum = detail.summary
+    const warnPct = snap.settings.contextWarnPercent
+    const dangerPct = snap.settings.contextDangerPercent
+
+    const toneClass: 'ok' | 'warn' | 'danger' =
+      sum.contextPercent !== null && sum.contextPercent >= dangerPct
+        ? 'danger'
+        : sum.contextPercent !== null && sum.contextPercent >= warnPct
+          ? 'warn'
+          : 'ok'
+
+    // Hero 2-column grid: Context Ring + KV Health
+    const hero = el('div', 'pt-hero-grid')
+
+    const ctxCard = el('section', 'pt-card')
+    const ctxHdr = el('div', 'pt-card-hdr')
+    ctxHdr.appendChild(el('span', 'pt-card-title', s.contextTitle))
+    ctxHdr.appendChild(
+      makeBadge(
+        sum.agent === 'antigravity' ? 'AGY' : 'Codex',
+        sum.agent === 'antigravity' ? 'agy' : 'codex'
+      )
+    )
+    ctxCard.appendChild(ctxHdr)
+
+    const ringWrap = el('div', 'pt-ring-wrap')
+    ringWrap.appendChild(
+      createContextRingSvg({
+        percent: sum.contextPercent,
+        toneClass,
+        centerTop: sum.contextPercent !== null ? `${sum.contextPercent.toFixed(0)}%` : '--',
+        centerSub: formatTokensShort(sum.contextUsed)
+      })
+    )
+    const ctxMeta = el('div', 'pt-stat-col')
+    ctxMeta.appendChild(el('div', 'pt-mono', sum.shortModel))
+    ctxMeta.appendChild(
+      makeMetaPair(
+        'Cap',
+        sum.contextWindow ? formatTokensShort(sum.contextWindow) : '--'
+      )
+    )
+    ctxMeta.appendChild(
+      makeMetaPair(
+        s.compactions,
+        String(sum.compactionCount),
+        sum.compactionCount > 0 ? 'pt-badge-warn' : undefined
+      )
+    )
+    ringWrap.appendChild(ctxMeta)
+    ctxCard.appendChild(ringWrap)
+    hero.appendChild(ctxCard)
+
+    // KV Cache Health card
+    const kvCard = el('section', 'pt-card')
+    const kvHdr = el('div', 'pt-card-hdr')
+    kvHdr.appendChild(el('span', 'pt-card-title', s.kvHealthTitle))
+    if (sum.cacheDropCount > 0) {
+      kvHdr.appendChild(makeBadge(`${s.cacheDrops} ${sum.cacheDropCount}`, 'danger'))
+    }
+    kvCard.appendChild(kvHdr)
+
+    const kvClass =
+      sum.latestKvHitPercent === null
+        ? 'pt-kv-big'
+        : sum.latestKvHitPercent < 50
+          ? 'pt-kv-big is-low'
+          : 'pt-kv-big is-ok'
+    kvCard.appendChild(
+      el(
+        'div',
+        kvClass,
+        sum.latestKvHitPercent !== null ? `${sum.latestKvHitPercent.toFixed(1)}%` : '--'
+      )
+    )
+    kvCard.appendChild(
+      makeMetaPair(s.avgKv, sum.avgKvHitPercent !== null ? `${sum.avgKvHitPercent.toFixed(1)}%` : '--')
+    )
+    kvCard.appendChild(
+      makeMetaPair(
+        s.latestTps,
+        sum.latestTps !== null ? `${sum.latestTps.toFixed(1)}/s` : '--'
+      )
+    )
+    kvCard.appendChild(
+      makeMetaPair(
+        s.ttft,
+        sum.latestTtftMs !== null ? `${(sum.latestTtftMs / 1000).toFixed(2)}s` : '--'
+      )
+    )
+    hero.appendChild(kvCard)
+    cards.push(hero)
+
+    // Context composition stacked bar + categories
+    const compCard = el('section', 'pt-card')
+    const compHdr = el('div', 'pt-card-hdr')
+    compHdr.appendChild(el('span', 'pt-card-title', s.compositionTitle))
+    compHdr.appendChild(makeBadge(s.estimatedBadge))
+    compCard.appendChild(compHdr)
+
+    const zh = locale === 'zh-CN'
+    const labels: Record<string, string> = {
+      'Chat Messages': '对话', Tools: '工具', Skills: '技能 (Skills)', 'System Prompt': '系统指令',
+      'Mcp Tools': 'MCP 工具', Subagents: '子代理', Rules: '规则', Plugins: '插件', Unspecified: '未分类'
+    }
+    const colors: Record<string, string> = {
+      'Chat Messages': '#3897e9', Tools: '#e99b36', Skills: '#9d75ea', 'System Prompt': '#28b394',
+      'Mcp Tools': '#de7762', Subagents: '#cf72af', Rules: '#78ac4c', Plugins: '#55bbc9', Unspecified: '#8993a3'
+    }
+    const label = (cat: ContextCategory) => zh ? labels[cat.label] ?? cat.label : cat.label
+    const color = (cat: ContextCategory) => colors[cat.label] ?? toneColorForCategory(cat.tone)
+    const categories = detail.contextCategories.filter(c => c.key !== 'free').sort((a, b) => b.tokens - a.tokens)
+    const share = (cat: ContextCategory) => 100 * cat.tokens / Math.max(1, sum.contextUsed)
+    const pctLabel = (cat: ContextCategory) => share(cat) < 0.05 ? '<0.1%' : share(cat).toFixed(1) + '%'
+    compCard.appendChild(el('div', 'pt-feedback',
+      zh ? `占已用上下文的比例 · 共 ${sum.contextUsed.toLocaleString()} tokens`
+         : `Share of used context · ${sum.contextUsed.toLocaleString()} tokens`))
+    const bar = el('div', 'pt-stack-bar')
+    for (const cat of categories) {
+      const seg = el('div', segClassForCategory(cat.tone))
+      seg.style.width = `${share(cat)}%`
+      seg.style.background = color(cat)
+      seg.title = `${label(cat)} · ${pctLabel(cat)} · ${cat.tokens.toLocaleString()} tokens`
+      bar.appendChild(seg)
+    }
+    compCard.appendChild(bar)
+
+    const catList = el('div', 'pt-cat-list')
+    for (const cat of categories) {
+      const row = el('div', 'pt-cat-row')
+      const left = el('div', 'pt-cat-left')
+      const dot = el('span', 'pt-dot')
+      dot.style.background = color(cat)
+      left.appendChild(dot)
+      left.appendChild(el('span', undefined, label(cat)))
+      row.appendChild(left)
+      const valStr = `${formatTokensShort(cat.tokens)} · ${pctLabel(cat)}`
+      row.appendChild(el('span', 'pt-mono', valStr))
+      catList.appendChild(row)
+
+      for (const child of cat.children.slice(0, 5)) {
+        const cRow = el('div', 'pt-cat-row pt-cat-child')
+        cRow.appendChild(el('span', undefined, `↳ ${child.label}`))
+        cRow.appendChild(el('span', 'pt-mono', formatTokensShort(child.tokens)))
+        catList.appendChild(cRow)
+      }
+    }
+    compCard.appendChild(catList)
+    const note = detail.contextSource === 'sqlite'
+      ? (zh ? '按数据库分类比例折算' : 'Scaled from database categories')
+      : (zh ? '按可见文本估算，未识别到的技能不单列' : 'Estimated from visible text. Only detected skills are listed.')
+    compCard.appendChild(el('div', 'pt-feedback', `${s.sourceLabel[detail.contextSource]} · ${note}`))
+    cards.push(compCard)
+
+    // Per-turn dual chart (Context % & KV Hit %)
+    const chartCard = el('section', 'pt-card')
+    const chartHdr = el('div', 'pt-card-hdr')
+    chartHdr.appendChild(el('span', 'pt-card-title', s.dualChartTitle))
+    chartHdr.appendChild(makeBadge(`${detail.turns.length} turns`))
+    chartCard.appendChild(chartHdr)
+    chartCard.appendChild(createDualTurnChartSvg(detail.turns))
+
+    const legend = el('div', 'pt-legend-row')
+    const legendDefs: Array<[string, string]> = [
+      ['var(--orca-primary)', s.dualChartLegendCtx],
+      ['var(--pt-cached)', s.dualChartLegendKv],
+      ['var(--pt-danger)', s.dualChartLegendDrop],
+      ['var(--pt-warn)', s.dualChartLegendCompact]
+    ]
+    for (const [color, text] of legendDefs) {
+      const item = el('span', 'pt-legend-item')
+      const dot = el('span', 'pt-dot')
+      dot.style.background = color
+      item.appendChild(dot)
+      item.appendChild(el('span', undefined, text))
+      legend.appendChild(item)
+    }
+    chartCard.appendChild(legend)
+    cards.push(chartCard)
+
+    return cards
+  }
+
+  function renderRequestsTab(snap: PowertoolsSnapshot, detail: SessionDetail, s: PanelStrings): HTMLElement[] {
+    const out: HTMLElement[] = []
+
+    const filterRow = el('div', 'pt-chip-row')
+    const seg = el('div', 'pt-segmented')
+    const filters: Array<[RequestFilter, string]> = [
+      ['all', s.reqFilters.all],
+      ['cacheDrop', s.reqFilters.cacheDrop],
+      ['compacted', s.reqFilters.compacted],
+      ['modelChanged', s.reqFilters.modelChanged]
+    ]
+    for (const [f, label] of filters) {
+      const btn = el('button', reqFilter === f ? 'pt-seg-btn is-active' : 'pt-seg-btn', label)
+      btn.type = 'button'
+      btn.addEventListener('click', () => {
+        reqFilter = f
+        render()
+      })
+      seg.appendChild(btn)
+    }
+    filterRow.appendChild(seg)
+    out.push(filterRow)
+
+    const reversed = [...detail.turns].reverse().filter((t) => {
+      if (reqFilter === 'cacheDrop') return t.flags.cacheDrop
+      if (reqFilter === 'compacted') return t.flags.compacted
+      if (reqFilter === 'modelChanged') return t.flags.modelChanged
+      return true
+    })
+
+    if (reversed.length === 0) {
+      const empty = el('div', 'pt-empty')
+      empty.appendChild(el('div', undefined, s.reqEmpty))
+      out.push(empty)
+      return out
+    }
+
+    const list = el('div', 'pt-req-list')
+    for (const t of reversed.slice(0, 80)) {
+      const cls = [
+        'pt-req-item',
+        t.flags.cacheDrop ? 'has-drop' : '',
+        t.flags.compacted ? 'has-compact' : ''
+      ]
+        .filter(Boolean)
+        .join(' ')
+      const row = el('div', cls)
+
+      const top = el('div', 'pt-req-top')
+      const left = el('div', 'pt-cat-left')
+      left.appendChild(el('span', 'pt-mono', `#${t.index}`))
+      left.appendChild(el('span', undefined, t.shortModel))
+      if (t.flags.cacheDrop) left.appendChild(makeBadge(s.flagCacheDrop, 'danger'))
+      if (t.flags.compacted) left.appendChild(makeBadge(s.flagCompacted, 'warn'))
+      if (t.flags.modelChanged) left.appendChild(makeBadge(s.flagModelChanged, 'agy'))
+      top.appendChild(left)
+      top.appendChild(el('span', 'pt-feedback pt-mono', formatTimeShort(t.timestampMs)))
+      row.appendChild(top)
+
+      const metrics = el('div', 'pt-req-metrics pt-mono')
+      const addM = (lbl: string, val: string) => {
+        const sp = el('span')
+        sp.appendChild(document.createTextNode(`${lbl} `))
+        sp.appendChild(el('strong', undefined, val))
+        metrics.appendChild(sp)
+      }
+      addM(
+        'Ctx',
+        `${formatTokensShort(t.contextUsed)}${t.contextPercent !== null ? ` (${t.contextPercent.toFixed(0)}%)` : ''}`
+      )
+      addM('KV', t.kvHitPercent !== null ? `${t.kvHitPercent.toFixed(0)}%` : '--')
+      addM('In', formatTokensShort(t.uncachedInput))
+      addM('Hit', formatTokensShort(t.cacheRead))
+      addM('Out', formatTokensShort(t.output + t.reasoning))
+      if (t.tps !== null) addM('TPS', `${t.tps.toFixed(1)}/s`)
+      if (t.costUsd !== null) {
+        addM('$', formatCost(t.costUsd, snap.settings.currency, snap.settings.usdToCnyRate))
+      }
+      row.appendChild(metrics)
+      list.appendChild(row)
+    }
+
+    out.push(list)
+    return out
+  }
+
+  function buildQuotaSection(
+    title: string,
+    variant: 'agy' | 'codex',
+    accountLabel: string | null,
+    subBadge: string | null,
+    buckets: readonly QuotaBucketItem[],
+    errText: string | null,
+    s: PanelStrings
+  ): HTMLElement {
+    const card = el('section', 'pt-card')
+    const hdr = el('div', 'pt-card-hdr')
+    const left = el('div', 'pt-cat-left')
+    left.appendChild(el('span', 'pt-card-title', title))
+    if (subBadge) left.appendChild(makeBadge(subBadge, variant))
+    hdr.appendChild(left)
+    if (accountLabel) {
+      hdr.appendChild(el('span', 'pt-feedback', accountLabel))
+    }
+    card.appendChild(hdr)
+
+    if (buckets.length === 0) {
+      card.appendChild(el('div', 'pt-feedback', errText || s.quotasUnavailable))
+      return card
+    }
+
+    for (const b of buckets) {
+      const item = el('div', 'pt-quota-item')
+      const top = el('div', 'pt-meta-pair')
+      top.appendChild(el('span', undefined, b.label))
+      top.appendChild(
+        el(
+          'strong',
+          'pt-mono',
+          `${s.usedLabel} ${b.usedPercent.toFixed(0)}% · ${s.leftLabel} ${b.remainingPercent.toFixed(0)}%`
+        )
+      )
+      item.appendChild(top)
+
+      const track = el('div', 'pt-quota-track')
+      const fillTone = b.usedPercent >= 90 ? 'is-danger' : b.usedPercent >= 75 ? 'is-warn' : ''
+      const fill = el('div', `pt-quota-fill ${fillTone}`.trim())
+      fill.style.width = `${Math.max(0, Math.min(100, b.usedPercent)).toFixed(1)}%`
+      track.appendChild(fill)
+
+      if (b.pace) {
+        const tick = el('div', 'pt-pace-tick')
+        tick.style.left = `${Math.max(0, Math.min(100, b.pace.elapsedPercent)).toFixed(1)}%`
+        tick.title = s.paceLabel[b.pace.status](b.pace.deltaPercent)
+        track.appendChild(tick)
+      }
+      item.appendChild(track)
+
+      const bottom = el('div', 'pt-meta-pair')
+      const countdown = formatCountdown(b.resetsAt)
+      const resetTxt = countdown
+        ? s.resetsIn(countdown)
+        : b.resetDescription || s.resetSoon
+      bottom.appendChild(el('span', undefined, resetTxt))
+      if (b.pace) {
+        const paceBadgeVariant =
+          b.pace.status === 'ahead' ? 'warn' : b.pace.status === 'on-track' ? 'ok' : undefined
+        bottom.appendChild(makeBadge(s.paceLabel[b.pace.status](b.pace.deltaPercent), paceBadgeVariant))
+      }
+      item.appendChild(bottom)
+
+      card.appendChild(item)
+    }
+
+    return card
+  }
+
+  function renderQuotasTab(snap: PowertoolsSnapshot, s: PanelStrings): HTMLElement[] {
+    const out: HTMLElement[] = []
+
+    const topRow = el('div', 'pt-chip-row')
+    topRow.appendChild(el('span', 'pt-feedback', s.offlineNote))
+    const btn = el('button', 'pt-btn', `↻ ${s.quotasRefresh}`)
+    btn.type = 'button'
+    btn.addEventListener('click', () => {
+      void requestSnapshot({ forceRefresh: true })
+    })
+    topRow.appendChild(btn)
+    out.push(topRow)
+
+    const agy = snap.quotas.antigravity
+    const agyBadge = agy.accountCount > 1 ? `${agy.accountCount} accounts` : null
+    out.push(
+      buildQuotaSection(
+        s.quotasAgyTitle,
+        'agy',
+        agy.accountLabel,
+        agyBadge,
+        agy.buckets,
+        agy.error,
+        s
+      )
+    )
+
+    const cdx = snap.quotas.codex
+    const cdxBadge = cdx.planType ? cdx.planType.toUpperCase() : null
+    out.push(
+      buildQuotaSection(
+        s.quotasCdxTitle,
+        'codex',
+        cdx.accountLabel,
+        cdxBadge,
+        cdx.buckets,
+        cdx.error,
+        s
+      )
+    )
+
+    return out
+  }
+
+  function renderOverviewTab(snap: PowertoolsSnapshot, s: PanelStrings): HTMLElement[] {
+    const out: HTMLElement[] = []
+    const row = el('div', 'pt-chip-row')
+
+    const periodGroup = el('div', 'pt-segmented')
+    const periods: Array<[OverviewPeriod, string]> = [
+      ['day', s.periods.day],
+      ['week', s.periods.week],
+      ['month', s.periods.month]
+    ]
+    for (const [p, label] of periods) {
+      const btn = el('button', overviewPeriod === p ? 'pt-seg-btn is-active' : 'pt-seg-btn', label)
+      btn.type = 'button'
+      btn.addEventListener('click', () => {
+        overviewPeriod = p
+        render()
+      })
+      periodGroup.appendChild(btn)
+    }
+    row.appendChild(periodGroup)
+
+    const agentGroup = el('div', 'pt-segmented')
+    const engines: Array<[AgentFilter, string]> = [
+      ['all', s.filterAll],
+      ['antigravity', s.filterAgy],
+      ['codex', s.filterCodex]
+    ]
+    for (const [ag, label] of engines) {
+      const btn = el('button', snap.agentFilter === ag ? 'pt-seg-btn is-active' : 'pt-seg-btn', label)
+      btn.type = 'button'
+      btn.addEventListener('click', () => {
+        void requestSnapshot({ agentFilter: ag })
+      })
+      agentGroup.appendChild(btn)
+    }
+    row.appendChild(agentGroup)
+    out.push(row)
+
+    const stats = snap.overview.periods[overviewPeriod]
+    const kpiCard = el('section', 'pt-card')
+    const grid = el('div', 'pt-kpi-grid')
+
+    const addKpi = (lbl: string, num: string) => {
+      const box = el('div', 'pt-kpi-box')
+      box.appendChild(el('span', 'pt-kpi-lbl', lbl))
+      box.appendChild(el('span', 'pt-kpi-num pt-mono', num))
+      grid.appendChild(box)
+    }
+    addKpi(s.kpiRequests, String(stats.requests))
+    addKpi(s.kpiTokens, formatTokensShort(stats.totalTokens))
+    addKpi(
+      s.kpiAvgKv,
+      stats.avgKvHitPercent !== null ? `${stats.avgKvHitPercent.toFixed(1)}%` : '--'
+    )
+    addKpi(
+      s.kpiCacheSaved,
+      formatCost(stats.cacheSavingsUsd, snap.settings.currency, snap.settings.usdToCnyRate)
+    )
+    kpiCard.appendChild(grid)
+    kpiCard.appendChild(
+      makeMetaPair(
+        s.kpiRefCost,
+        formatCost(stats.costUsd, snap.settings.currency, snap.settings.usdToCnyRate)
+      )
+    )
+    out.push(kpiCard)
+
+    // 7-Day Activity Bar Chart
+    const chartCard = el('section', 'pt-card')
+    const chartHdr = el('div', 'pt-card-hdr')
+    chartHdr.appendChild(el('span', 'pt-card-title', s.daily7dTitle))
+    chartCard.appendChild(chartHdr)
+    chartCard.appendChild(createDaily7dSvg(snap.overview.daily7d))
+    const legend = el('div', 'pt-legend-row')
+    const addLeg = (color: string, txt: string) => {
+      const item = el('span', 'pt-legend-item')
+      const dot = el('span', 'pt-dot')
+      dot.style.background = color
+      item.appendChild(dot)
+      item.appendChild(el('span', undefined, txt))
+      legend.appendChild(item)
+    }
+    addLeg('var(--pt-agy)', 'Antigravity')
+    addLeg('var(--pt-codex)', 'Codex')
+    chartCard.appendChild(legend)
+    out.push(chartCard)
+
+    // Dual Engine Breakdown
+    const agentCard = el('section', 'pt-card')
+    agentCard.appendChild(el('div', 'pt-card-title', s.byAgentTitle))
+    for (const a of stats.byAgent) {
+      const rowEl = el('div', 'pt-cat-row')
+      const left = el('div', 'pt-cat-left')
+      left.appendChild(
+        makeBadge(
+          a.agent === 'antigravity' ? 'AGY' : 'Codex',
+          a.agent === 'antigravity' ? 'agy' : 'codex'
+        )
+      )
+      left.appendChild(
+        el('span', 'pt-mono', `${a.requests} req · KV ${a.kvHitPercent !== null ? `${a.kvHitPercent}%` : '--'}`)
+      )
+      rowEl.appendChild(left)
+      rowEl.appendChild(
+        el(
+          'span',
+          'pt-mono',
+          `${formatTokensShort(a.totalTokens)} · ${formatCost(a.costUsd, snap.settings.currency, snap.settings.usdToCnyRate)}`
+        )
+      )
+      agentCard.appendChild(rowEl)
+    }
+    out.push(agentCard)
+
+    // Top Models
+    if (stats.topModels.length > 0) {
+      const mCard = el('section', 'pt-card')
+      mCard.appendChild(el('div', 'pt-card-title', s.topModelsTitle))
+      for (const m of stats.topModels) {
+        const mRow = el('div', 'pt-cat-row')
+        const left = el('div', 'pt-cat-left')
+        left.appendChild(
+          makeBadge(
+            m.agent === 'antigravity' ? 'AGY' : 'CDX',
+            m.agent === 'antigravity' ? 'agy' : 'codex'
+          )
+        )
+        left.appendChild(el('span', undefined, m.shortModel))
+        mRow.appendChild(left)
+        mRow.appendChild(
+          el(
+            'span',
+            'pt-mono',
+            `${formatTokensShort(m.totalTokens)} · ${m.kvHitPercent !== null ? `${m.kvHitPercent}%` : '--'}`
+          )
+        )
+        mCard.appendChild(mRow)
+      }
+      out.push(mCard)
+    }
+
+    return out
+  }
+
+  function render(): void {
+    const scroll = document.scrollingElement?.scrollTop ?? 0
+    const mainScroll = root.querySelector('.pt-main')?.scrollTop ?? 0
+    const frag = document.createDocumentFragment()
+    frag.appendChild(buildHeader())
+
+    const main = el('main', 'pt-main')
+    if (!snapshot) {
+      main.appendChild(el('div', 'pt-empty', 'Loading…'))
+    } else {
+      if (snapshot.loadingHistory && activeTab !== 'quotas') {
+        main.appendChild(el('div', 'pt-feedback', locale === 'zh-CN'
+          ? '正在加载历史会话，统计暂不完整…'
+          : 'Loading session history. Statistics are partial…'))
+      }
+      if (activeTab === 'context' || activeTab === 'requests') {
+        main.appendChild(buildSessionToolbar(snapshot))
+        if (!snapshot.activeSession) {
+          if (!snapshot.loadingHistory) main.appendChild(renderEmptySessions(snapshot))
+        } else if (activeTab === 'context') {
+          for (const node of renderContextTab(snapshot, snapshot.activeSession, msg)) {
+            main.appendChild(node)
+          }
+        } else {
+          for (const node of renderRequestsTab(snapshot, snapshot.activeSession, msg)) {
+            main.appendChild(node)
+          }
+        }
+      } else if (activeTab === 'quotas') {
+        for (const node of renderQuotasTab(snapshot, msg)) {
+          main.appendChild(node)
+        }
+      } else {
+        for (const node of renderOverviewTab(snapshot, msg)) {
+          main.appendChild(node)
+        }
+      }
+    }
+
+    frag.appendChild(main)
+    frag.appendChild(el('footer', 'pt-footer', msg.offlineNote))
+    root.replaceChildren(frag)
+    main.scrollTop = mainScroll
+    if (document.scrollingElement) document.scrollingElement.scrollTop = scroll
+  }
+
+  if (typeof orca !== 'undefined') {
+    orca.plugin.on('powertools.snapshot', (next) => {
+      if (snapshot && snapshot.updatedAt > next.updatedAt) return
+      snapshot = next
+      const focused = document.activeElement
+      if (focused instanceof HTMLSelectElement && root.contains(focused)) {
+        focused.addEventListener('blur', render, { once: true })
+        return
+      }
+      render()
+    })
+    orca.on('theme', () => {
+      render()
+    })
+    render()
+    void requestSnapshot({ forceRefresh: false })
+  }
+}
+
+bootPanel()

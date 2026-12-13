@@ -1,0 +1,14 @@
+.orca/
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+*.log
+*.jsonl
+*.db
+*.db-*
+*.sqlite*
+*.tsbuildinfo
+.DS_Store
+Thumbs.db

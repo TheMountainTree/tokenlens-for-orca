@@ -1,0 +1,157 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "agy-codex-powertools",
+  "name": "Powertools (AGY & Codex)",
+  "version": "0.1.0",
+  "description": "Local, read-only Context window breakdown, KV cache health & drop alerts, per-turn request telemetry, 5h/7d pacing quotas, and usage overview for Antigravity and Codex.",
+  "author": {
+    "name": "Local Workspace"
+  },
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "powertools",
+        "title": "Powertools",
+        "icon": "gauge",
+        "entry": "src/panel/index.html",
+        "ui": "html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "powertools.refresh",
+        "title": "Powertools: Refresh Context, KV & Quotas",
+        "when": "global"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      },
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "pollIntervalSeconds",
+        "title": "Live refresh interval (seconds)",
+        "description": "How often to poll active Antigravity and Codex transcripts while working or when the panel is open.",
+        "type": "integer",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 30
+      },
+      {
+        "key": "contextWarnPercent",
+        "title": "Context warning threshold (%)",
+        "description": "Highlight the context indicator and status bar in warning tone when context usage reaches this percentage.",
+        "type": "integer",
+        "default": 70,
+        "minimum": 30,
+        "maximum": 95
+      },
+      {
+        "key": "contextDangerPercent",
+        "title": "Context danger threshold (%)",
+        "description": "Highlight the context indicator and status bar in danger tone when context usage reaches this percentage.",
+        "type": "integer",
+        "default": 85,
+        "minimum": 40,
+        "maximum": 99
+      },
+      {
+        "key": "kvDropThresholdPercent",
+        "title": "KV cache drop alert threshold (percentage points)",
+        "description": "Flag a short-interval KV cache drop when KV hit rate drops by at least this many percentage points within 5 minutes.",
+        "type": "integer",
+        "default": 25,
+        "minimum": 5,
+        "maximum": 80
+      },
+      {
+        "key": "currency",
+        "title": "Reference cost display currency",
+        "description": "Currency used for offline built-in reference cost estimates.",
+        "type": "string",
+        "default": "USD",
+        "enum": [
+          "USD",
+          "CNY"
+        ],
+        "enumLabels": [
+          "USD ($)",
+          "CNY (¥)"
+        ]
+      },
+      {
+        "key": "usdToCnyRate",
+        "title": "Offline USD to CNY exchange rate",
+        "description": "Fixed local conversion rate when CNY display is selected (plugin makes zero external network calls).",
+        "type": "number",
+        "default": 7.2,
+        "minimum": 1,
+        "maximum": 20
+      },
+      {
+        "key": "showStatusBarQuota",
+        "title": "Show AGY & Codex quotas in status bar",
+        "description": "Display 5h quota summary and live TPS in the second status bar item.",
+        "type": "boolean",
+        "default": true
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "context",
+        "text": "Ctx -- · KV --",
+        "icon": "gauge",
+        "tone": "neutral",
+        "tooltip": "Antigravity & Codex Context & KV Cache · Click to refresh",
+        "command": "powertools.refresh"
+      },
+      {
+        "id": "quota",
+        "text": "AGY -- · CDX --",
+        "icon": "activity",
+        "tone": "neutral",
+        "tooltip": "Antigravity & Codex 5h/7d Quotas & TPS · Click to refresh",
+        "command": "powertools.refresh"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "history:read"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
