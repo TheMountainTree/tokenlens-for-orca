@@ -33,7 +33,7 @@ type DatabaseSyncConstructor = new (
 
 let cachedDbCtor: DatabaseSyncConstructor | null | undefined
 
-function loadDatabaseSync(): DatabaseSyncConstructor | null {
+export function loadDatabaseSync(): DatabaseSyncConstructor | null {
   if (cachedDbCtor !== undefined) return cachedDbCtor
   try {
     const builtin = process.getBuiltinModule?.('node:sqlite') as

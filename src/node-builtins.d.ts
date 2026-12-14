@@ -118,3 +118,6 @@ declare module 'node:child_process' {
     callback: (error: Error | null, stdout: string, stderr: string) => void
   ): unknown
 }
+declare module 'node:fs' {
+  export function mkdirSync(path: string, options: { recursive: true }): void
+}

@@ -112,10 +112,7 @@ function bootPanel(): void {
         !snapshot && !opts?.forceRefresh ? {} : {
           scope: opts?.scope ?? snapshot?.scope ?? 'workspace',
           agentFilter: opts?.agentFilter ?? snapshot?.agentFilter ?? 'all',
-          selectedSessionKey:
-            opts && 'selectedSessionKey' in opts
-              ? opts.selectedSessionKey
-              : snapshot?.selectedSessionKey,
+          selectedSessionKey: opts?.selectedSessionKey,
           forceRefresh: Boolean(opts?.forceRefresh)
         }
       )

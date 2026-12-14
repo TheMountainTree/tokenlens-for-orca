@@ -486,6 +486,10 @@ export function buildPowertoolsSnapshot(params: {
 
   // If workspace scope yielded empty but machine has sessions, keep user informed while fallback remains empty
   const cappedFiltered = filtered.slice(0, MAX_SESSIONS_IN_SNAPSHOT)
+  const requested = filtered.find(x => x.summary.sessionKey === params.selectedSessionKey)
+  if (requested && !cappedFiltered.includes(requested)) {
+    cappedFiltered[cappedFiltered.length - 1] = requested
+  }
   const sessions = cappedFiltered.map((x) => x.summary)
 
   // Resolve selected session

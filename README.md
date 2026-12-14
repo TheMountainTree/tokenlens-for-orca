@@ -59,3 +59,9 @@ orca plugin dev load . --json
 # 卸载开发插件
 orca plugin dev unload . --json
 ```
+
+### 跟随 Orca 对话标签页
+
+选择全部 Agent 时，TokenLens 每 250 ms 检查一次当前工作区的活动对话，切换 Codex 和 Antigravity 标签页无需发送新消息。手动选择历史会话会保持到下次切换对话。单一 Agent 筛选仍然生效。
+
+此功能依赖 Orca 1.4.309 本地默认配置的内部 SQLite 结构。插件只读查询 profile-state.db 中的活动标签组和 agent-session-domain.db 中的会话标识，不修改数据库。复用只读连接和预编译查询，数据库版本变化时更新对应缓存，插件停用时关闭连接。未能匹配时保留原选择或按原有规则排序。新对话需有可解析的本地记录。

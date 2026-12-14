@@ -18,7 +18,8 @@ import type {
   SnapshotQueryInput
 } from './protocol'
 import { QuotaFetcher } from './quotas'
-import { LocalTranscriptScanner } from './scanner'
+import { LocalTranscriptScanner, resolveOrcaDataDirs } from './scanner'
+import { createChatReader } from './active-chat'
 
 const IDLE_POLL_SECONDS = 15
 
@@ -69,6 +70,21 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let currentScope: ScopeFilter = 'workspace'
   let currentAgentFilter: AgentFilter = 'all'
   let currentSelectedKey: string | null = null
+  const chatReader = createChatReader(resolveOrcaDataDirs())
+  let activeChat: string | null = null
+  let focusWorkspace: string | null = null
+  function updateFocus(host: OrcaHostContextData): boolean {
+    const workspace = host.focusedWorkspace?.id ?? null
+    if (workspace !== focusWorkspace) {
+      activeChat = null
+      focusWorkspace = workspace
+    }
+    const key = chatReader.read(workspace)
+    if (!key || key === activeChat) return false
+    activeChat = key
+    currentSelectedKey = null
+    return true
+  }
   let latestRecords: ParsedSessionRecord[] = []
   let latestSnapshot: PowertoolsSnapshot | null = null
 
@@ -225,7 +241,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       },
       scope: currentScope,
       agentFilter: currentAgentFilter,
-      selectedSessionKey: currentSelectedKey,
+      selectedSessionKey: currentSelectedKey ?? activeChat,
       loadingHistory: scanRes.loadingHistory,
       scanWarning
     })
@@ -312,9 +328,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         }
       })
       const cold = !data && !options?.forceQuotas
+      updateFocus(hostContext)
+      const priority = sessionPriorities(hostContext)
+      if (activeChat) priority.set(activeChat.split(':')[1], 5)
       const batches = scanner.scanBatches({
         kvDropThresholdPercent: runtimeSettings.kvDropThresholdPercent,
-        priority: sessionPriorities(hostContext),
+        priority,
         force: options?.forceQuotas
       }, cold)
       const scanRes = batches.next().value
@@ -425,7 +444,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.settings.onDidChange(queueRefresh)
   ]
 
+  // Tab changes within one workspace do not emit workspace.changed.
+  // Reuse parsed records and quotas, even when both agents are idle.
+  const focusTimer = setInterval(() => {
+    if (disposed || !data || !updateFocus(data.hostContext)) return
+    void syncStatusBar(project(data, true))
+  }, 250)
+
   activeDeactivate = () => {
+    clearInterval(focusTimer)
+    chatReader.close()
     disposed = true
     if (historyTimer !== null) clearTimeout(historyTimer)
     clearPoll()
