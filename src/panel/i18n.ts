@@ -124,7 +124,7 @@ const ZH_CN: PanelStrings = {
     'codex-rollout': 'Codex Rollout 日志',
     'transcript-estimate': 'Transcript 对话日志'
   },
-  dualChartTitle: '逐轮上下文 & KV 命中趋势',
+  dualChartTitle: '逐轮上下文、KV 与 TPS',
   dualChartLegendCtx: '上下文占比',
   dualChartLegendKv: 'KV 命中率',
   dualChartLegendDrop: '掉缓存告警',
@@ -208,7 +208,7 @@ const EN: PanelStrings = {
     'codex-rollout': 'Codex Rollout Log',
     'transcript-estimate': 'Transcript Log'
   },
-  dualChartTitle: 'Per-Turn Context & KV Curve',
+  dualChartTitle: 'Context, KV & TPS per Turn',
   dualChartLegendCtx: 'Context %',
   dualChartLegendKv: 'KV Hit %',
   dualChartLegendDrop: 'Cache Drop',

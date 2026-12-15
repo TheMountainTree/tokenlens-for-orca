@@ -18,6 +18,11 @@ function connect(profile: Database, domain: Database) {
           FROM agent_session_tabs JOIN agent_session_records USING(session_id)
           WHERE tab_id=? AND json_extract(record_json, '$.location.workspaceId')=?
         `)
+  const titles = domain.prepare(`
+    SELECT tab_id FROM agent_session_tabs JOIN agent_session_records USING(session_id)
+    WHERE json_extract(record_json, '$.location.workspaceId')=?
+      AND json_extract(record_json, '$.conversationName')=? LIMIT 2
+  `)
   let workspace = ''
   let layoutRevision: unknown
   let sessionRevision: unknown
@@ -54,7 +59,15 @@ function connect(profile: Database, domain: Database) {
     return key || null
   }
 
-  return { read, close() { try { profile.close() } finally { domain.close() } } }
+  function match(id: string, title: string): string | null {
+    const rows = titles.all(id, title)
+    if (rows.length !== 1) return null
+    const row = lookup.get(rows[0].tab_id, id)
+    if (row?.provider === 'codex' && row.thread) return 'codex:' + row.thread
+    if (row?.provider === 'antigravity' && row.native) return 'antigravity:' + row.native
+    return null
+  }
+  return { read, match, close() { try { profile.close() } finally { domain.close() } } }
 }
 
 export function createChatReader(dirs: string[]) {
@@ -95,5 +108,8 @@ export function createChatReader(dirs: string[]) {
     retryAt = Date.now() + 2000
     return null
   }
-  return { read, close }
+  function match(id: string, title: string) {
+    try { return connection?.match(id, title) ?? null } catch { return null }
+  }
+  return { read, match, close }
 }

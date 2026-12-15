@@ -1,3 +1,4 @@
+import { watchChatTitle } from './uia'
 import { readFileSync } from 'node:fs'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
@@ -72,14 +73,18 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let currentSelectedKey: string | null = null
   const chatReader = createChatReader(resolveOrcaDataDirs())
   let activeChat: string | null = null
+  let preview: { key: string; until: number } | null = null
   let focusWorkspace: string | null = null
   function updateFocus(host: OrcaHostContextData): boolean {
     const workspace = host.focusedWorkspace?.id ?? null
     if (workspace !== focusWorkspace) {
+      preview = null
       activeChat = null
       focusWorkspace = workspace
     }
-    const key = chatReader.read(workspace)
+    const saved = chatReader.read(workspace)
+    if (preview && Date.now() >= preview.until) preview = null
+    const key = preview?.key ?? saved
     if (!key || key === activeChat) return false
     activeChat = key
     currentSelectedKey = null
@@ -451,7 +456,17 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     void syncStatusBar(project(data, true))
   }, 250)
 
+  // Keep the latest UI selection ahead of delayed writes, even on a quick A-B-A switch.
+  const stopUIA = watchChatTitle(title => {
+    if (disposed || !data || !focusWorkspace) return
+    const key = title && chatReader.match(focusWorkspace, title)
+    preview = key && latestRecords.some(r => r.sessionKey === key)
+      ? { key, until: Date.now() + 2500 } : null
+    if (preview && updateFocus(data.hostContext)) void syncStatusBar(project(data, true))
+  })
+
   activeDeactivate = () => {
+    stopUIA()
     clearInterval(focusTimer)
     chatReader.close()
     disposed = true

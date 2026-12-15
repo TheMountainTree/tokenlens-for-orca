@@ -91,6 +91,23 @@ function bootPanel(): void {
   const locale = resolvePanelLocale(typeof orca !== 'undefined' ? orca.locale : navigator.language)
   const msg = getStrings(locale)
 
+  const expandedByKey = new Map<string, boolean>()
+  const expandedChildren = new Set<string>()
+  let intensityDate = ''
+  function disclosure(button: HTMLButtonElement, body: HTMLElement, key: string, defaultExpanded = true) {
+    button.type = 'button'
+    button.classList.add('pt-disclosure')
+    const sync = () => {
+      body.hidden = !(expandedByKey.get(key) ?? defaultExpanded)
+      button.setAttribute('aria-expanded', String(!body.hidden))
+    }
+    button.addEventListener('click', () => {
+      expandedByKey.set(key, body.hidden)
+      sync()
+    })
+    sync()
+  }
+
   let activeTab: PanelTab = 'context'
   let overviewPeriod: OverviewPeriod = 'day'
   let reqFilter: RequestFilter = 'all'
@@ -269,7 +286,7 @@ function bootPanel(): void {
         const tag = s.agent === 'antigravity' ? 'AGY' : 'CDX'
         const auxTag = s.isAuxiliary ? ' [Aux]' : ''
         const liveDot = s.running ? '● ' : ''
-        const pct = s.contextPercent !== null ? ` · ${Math.round(s.contextPercent)}%` : ''
+        const pct = s.contextPercent !== null ? ` · ${s.postCompact ? '≈' : ''}${Math.round(s.contextPercent)}%` : ''
         opt.textContent = `${liveDot}[${tag}] ${s.title}${auxTag}${pct}`
         if (s.sessionKey === snap.selectedSessionKey) opt.selected = true
         select.appendChild(opt)
@@ -326,9 +343,70 @@ function bootPanel(): void {
     return box
   }
 
+  function renderSubagents(detail: SessionDetail, s: PanelStrings): HTMLElement {
+    const zh = locale === 'zh-CN'
+    const card = el('section', 'pt-card')
+    const header = el('button', 'pt-card-hdr')
+    header.append(el('span', 'pt-card-title', zh ? '子代理' : 'Subagents'), makeBadge(String(detail.subagents.length)))
+    const list = el('div', 'pt-sub-list')
+    disclosure(header, list, 'subagents')
+    const labels = [zh ? '子代理' : 'Agent', zh ? '上下文' : 'Context', 'KV', 'TPS']
+    const titles = el('div', 'pt-sub-row pt-feedback')
+    for (const text of labels) titles.appendChild(el('span', undefined, text))
+    list.appendChild(titles)
+    const pct = (v: number | null) => v === null ? '—' : v.toFixed(1) + '%'
+    const states = zh ? { working: '运行中', waiting: '等待中', blocked: '受阻', done: '已完成' }
+      : { working: 'Working', waiting: 'Waiting', blocked: 'Blocked', done: 'Done' }
+    for (const child of detail.subagents) {
+      const sub = child.summary
+      const row = el('button', 'pt-sub-row pt-sub-button')
+      row.type = 'button'
+      const name = el('span', 'pt-sub-name', child.name)
+      name.title = child.key
+      row.append(name, el('span', undefined, sub ? (sub.postCompact === 'estimated' ? '≈' : '') + pct(sub.contextPercent) : '—'),
+        el('span', undefined, sub ? pct(sub.latestKvHitPercent) : '—'),
+        el('span', undefined, sub?.latestTps?.toFixed(1) ?? '—'))
+      const meta = el('span', 'pt-sub-meta', sub
+        ? states[sub.state] + ' · ' + sub.shortModel + ' · ' + sub.turnCount + (zh ? ' 轮' : ' turns')
+        : (zh ? '暂无独立记录' : 'No local transcript'))
+      row.appendChild(meta)
+      list.appendChild(row)
+      if (!sub) { row.disabled = true; continue }
+      const body = el('div', 'pt-sub-detail')
+      const sync = () => {
+        body.hidden = !expandedChildren.has(child.key)
+        row.setAttribute('aria-expanded', String(!body.hidden))
+        if (body.hidden || body.childElementCount) return
+        body.appendChild(makeMetaPair(zh ? '上下文' : 'Context', (sub.postCompact === 'pending' ? '—' : (sub.postCompact ? '≈' : '') + formatTokensShort(sub.contextUsed)) +
+          ' / ' + (sub.contextWindow ? formatTokensShort(sub.contextWindow) : '—')))
+        body.appendChild(makeMetaPair(s.ttft, sub.latestTtftMs === null ? '—' : Math.round(sub.latestTtftMs) + ' ms'))
+        if (child.turns.length) {
+          const caption = el('div', 'pt-legend-row')
+          for (const [text, color] of [[s.dualChartLegendCtx, 'var(--orca-primary)'],
+            [s.dualChartLegendKv, 'var(--pt-cached)'], ['TPS →', 'var(--pt-tps)']]) {
+            const item = el('span', undefined, text)
+            item.style.color = color
+            caption.appendChild(item)
+          }
+          body.append(caption, createDualTurnChartSvg(child.turns, Boolean(sub.postCompact)))
+        } else body.appendChild(el('div', 'pt-feedback', zh ? '暂无曲线数据' : 'History unavailable'))
+      }
+      row.addEventListener('click', () => {
+        if (!expandedChildren.delete(child.key)) expandedChildren.add(child.key)
+        sync()
+      })
+      sync()
+      list.appendChild(body)
+    }
+    card.append(header, list)
+    return card
+  }
+
   function renderContextTab(snap: PowertoolsSnapshot, detail: SessionDetail, s: PanelStrings): HTMLElement[] {
     const cards: HTMLElement[] = []
     const sum = detail.summary
+    const approx = sum.postCompact === 'estimated' ? '≈' : ''
+    const pending = sum.postCompact === 'pending'
     const warnPct = snap.settings.contextWarnPercent
     const dangerPct = snap.settings.contextDangerPercent
 
@@ -358,8 +436,8 @@ function bootPanel(): void {
       createContextRingSvg({
         percent: sum.contextPercent,
         toneClass,
-        centerTop: sum.contextPercent !== null ? `${sum.contextPercent.toFixed(0)}%` : '--',
-        centerSub: formatTokensShort(sum.contextUsed)
+        centerTop: sum.contextPercent !== null ? `${approx}${sum.contextPercent.toFixed(0)}%` : '--',
+        centerSub: pending ? '—' : approx + formatTokensShort(sum.contextUsed)
       })
     )
     const ctxMeta = el('div', 'pt-stat-col')
@@ -421,9 +499,11 @@ function bootPanel(): void {
     hero.appendChild(kvCard)
     cards.push(hero)
 
+    if (detail.subagents?.length) cards.push(renderSubagents(detail, s))
+
     // Context composition stacked bar + categories
     const compCard = el('section', 'pt-card')
-    const compHdr = el('div', 'pt-card-hdr')
+    const compHdr = el('button', 'pt-card-hdr')
     compHdr.appendChild(el('span', 'pt-card-title', s.compositionTitle))
     compHdr.appendChild(makeBadge(s.estimatedBadge))
     compCard.appendChild(compHdr)
@@ -442,7 +522,13 @@ function bootPanel(): void {
     const categories = detail.contextCategories.filter(c => c.key !== 'free').sort((a, b) => b.tokens - a.tokens)
     const share = (cat: ContextCategory) => 100 * cat.tokens / Math.max(1, sum.contextUsed)
     const pctLabel = (cat: ContextCategory) => share(cat) < 0.05 ? '<0.1%' : share(cat).toFixed(1) + '%'
-    compCard.appendChild(el('div', 'pt-feedback',
+    if (sum.postCompact) {
+      const text = pending
+        ? (zh ? '已压缩，等待下次推理报告用量' : 'Compacted · awaiting next request for usage')
+        : (zh ? '已压缩 · 摘要与常驻分类合计约 ' : 'Compacted · summary + retained categories ≈ ') +
+          sum.contextUsed.toLocaleString() + ' tokens'
+      compCard.appendChild(el('div', 'pt-feedback', text))
+    } else compCard.appendChild(el('div', 'pt-feedback',
       zh ? `占已用上下文的比例 · 共 ${sum.contextUsed.toLocaleString()} tokens`
          : `Share of used context · ${sum.contextUsed.toLocaleString()} tokens`))
     const bar = el('div', 'pt-stack-bar')
@@ -453,12 +539,15 @@ function bootPanel(): void {
       seg.title = `${label(cat)} · ${pctLabel(cat)} · ${cat.tokens.toLocaleString()} tokens`
       bar.appendChild(seg)
     }
-    compCard.appendChild(bar)
+    if (!pending) compCard.appendChild(bar)
 
+    const details = el('div', 'pt-comp-details')
+    disclosure(compHdr, details, sum.agent)
     const catList = el('div', 'pt-cat-list')
     for (const cat of categories) {
-      const row = el('div', 'pt-cat-row')
-      const left = el('div', 'pt-cat-left')
+      const toggle = cat.children.length ? el('button', 'pt-cat-row') : null
+      const row = toggle ?? el('div', 'pt-cat-row')
+      const left = el('span', 'pt-cat-left')
       const dot = el('span', 'pt-dot')
       dot.style.background = color(cat)
       left.appendChild(dot)
@@ -468,18 +557,25 @@ function bootPanel(): void {
       row.appendChild(el('span', 'pt-mono', valStr))
       catList.appendChild(row)
 
-      for (const child of cat.children.slice(0, 5)) {
+      if (!toggle) continue
+      const children = el('div', 'pt-cat-list')
+      disclosure(toggle, children, sum.agent + ':' + cat.key, false)
+      catList.appendChild(children)
+      for (const child of cat.children) {
         const cRow = el('div', 'pt-cat-row pt-cat-child')
         cRow.appendChild(el('span', undefined, `↳ ${child.label}`))
         cRow.appendChild(el('span', 'pt-mono', formatTokensShort(child.tokens)))
-        catList.appendChild(cRow)
+        children.appendChild(cRow)
       }
     }
-    compCard.appendChild(catList)
+    details.appendChild(catList)
     const note = detail.contextSource === 'sqlite'
       ? (zh ? '按数据库分类比例折算' : 'Scaled from database categories')
       : (zh ? '按可见文本估算，未识别到的技能不单列' : 'Estimated from visible text. Only detected skills are listed.')
-    compCard.appendChild(el('div', 'pt-feedback', `${s.sourceLabel[detail.contextSource]} · ${note}`))
+    if (sum.postCompact) {
+      details.appendChild(el('div', 'pt-feedback', zh ? '下一次推理后自动校准。' : 'Updates with measured usage on the next request.'))
+    } else details.appendChild(el('div', 'pt-feedback', `${s.sourceLabel[detail.contextSource]} · ${note}`))
+    compCard.appendChild(details)
     cards.push(compCard)
 
     // Per-turn dual chart (Context % & KV Hit %)
@@ -488,12 +584,13 @@ function bootPanel(): void {
     chartHdr.appendChild(el('span', 'pt-card-title', s.dualChartTitle))
     chartHdr.appendChild(makeBadge(`${detail.turns.length} turns`))
     chartCard.appendChild(chartHdr)
-    chartCard.appendChild(createDualTurnChartSvg(detail.turns))
+    chartCard.appendChild(createDualTurnChartSvg(detail.turns, Boolean(sum.postCompact)))
 
     const legend = el('div', 'pt-legend-row')
     const legendDefs: Array<[string, string]> = [
       ['var(--orca-primary)', s.dualChartLegendCtx],
       ['var(--pt-cached)', s.dualChartLegendKv],
+      ['var(--pt-tps)', 'TPS →'],
       ['var(--pt-danger)', s.dualChartLegendDrop],
       ['var(--pt-warn)', s.dualChartLegendCompact]
     ]
@@ -560,7 +657,7 @@ function bootPanel(): void {
       const row = el('div', cls)
 
       const top = el('div', 'pt-req-top')
-      const left = el('div', 'pt-cat-left')
+      const left = el('span', 'pt-cat-left')
       left.appendChild(el('span', 'pt-mono', `#${t.index}`))
       left.appendChild(el('span', undefined, t.shortModel))
       if (t.flags.cacheDrop) left.appendChild(makeBadge(s.flagCacheDrop, 'danger'))
@@ -712,6 +809,49 @@ function bootPanel(): void {
     return out
   }
 
+  function renderIntensity(days: PowertoolsSnapshot['overview']['daily42d']): HTMLElement {
+    const zh = locale === 'zh-CN'
+    const card = el('section', 'pt-card')
+    const header = el('div', 'pt-card-hdr')
+    const values = days.map(d => d.agyTokens + d.codexTokens)
+    const peak = Math.max(...values)
+    const best = days[values.lastIndexOf(peak)]
+    header.append(el('span', 'pt-card-title', zh ? '每日用量 · 42 天' : 'Daily intensity · 42 days'),
+      makeBadge(peak ? (zh ? '峰值 ' : 'Peak ') + best.label : '—'))
+    const grid = el('div', 'pt-heat-grid')
+    const info = el('div', 'pt-feedback pt-heat-info')
+    const describe = (i: number) => {
+      const d = days[i]
+      return d.label + ' · ' + values[i].toLocaleString() + ' tokens · ' + d.requests + (zh ? ' 次请求' : ' requests')
+    }
+    function select(i: number) {
+      intensityDate = days[i].dateKey
+      info.textContent = describe(i)
+      for (const [n, cell] of Array.from(grid.children).entries()) cell.setAttribute('aria-pressed', String(n === i))
+    }
+    days.forEach((day, i) => {
+      const level = values[i] ? Math.max(1, Math.ceil(4 * Math.sqrt(values[i] / peak))) : 0
+      const cell = el('button', 'pt-heat-cell pt-heat-' + level)
+      cell.type = 'button'
+      cell.title = day.dateKey + ' · AGY ' + day.agyTokens.toLocaleString() + ' · Codex ' + day.codexTokens.toLocaleString()
+      cell.setAttribute('aria-label', describe(i))
+      cell.addEventListener('click', () => select(i))
+      cell.addEventListener('mouseenter', () => { info.textContent = describe(i) })
+      cell.addEventListener('mouseleave', () => { info.textContent = describe(days.findIndex(d => d.dateKey === intensityDate)) })
+      grid.appendChild(cell)
+    })
+    const index = days.findIndex(d => d.dateKey === intensityDate)
+    select(index >= 0 ? index : days.length - 1)
+    const footer = el('div', 'pt-heat-footer pt-feedback')
+    const scale = el('div', 'pt-heat-scale')
+    scale.appendChild(el('span', undefined, zh ? '少' : 'Less'))
+    for (let i = 0; i <= 4; i++) scale.appendChild(el('span', 'pt-heat-cell pt-heat-' + i))
+    scale.appendChild(el('span', undefined, zh ? '多' : 'More'))
+    footer.append(el('span', undefined, days[0].label), scale, el('span', undefined, days[days.length - 1].label))
+    card.append(header, info, grid, footer)
+    return card
+  }
+
   function renderOverviewTab(snap: PowertoolsSnapshot, s: PanelStrings): HTMLElement[] {
     const out: HTMLElement[] = []
     const row = el('div', 'pt-chip-row')
@@ -778,6 +918,7 @@ function bootPanel(): void {
       )
     )
     out.push(kpiCard)
+    if (snap.overview.daily42d?.length) out.push(renderIntensity(snap.overview.daily42d))
 
     // 7-Day Activity Bar Chart
     const chartCard = el('section', 'pt-card')
@@ -804,7 +945,7 @@ function bootPanel(): void {
     agentCard.appendChild(el('div', 'pt-card-title', s.byAgentTitle))
     for (const a of stats.byAgent) {
       const rowEl = el('div', 'pt-cat-row')
-      const left = el('div', 'pt-cat-left')
+      const left = el('span', 'pt-cat-left')
       left.appendChild(
         makeBadge(
           a.agent === 'antigravity' ? 'AGY' : 'Codex',
@@ -832,7 +973,7 @@ function bootPanel(): void {
       mCard.appendChild(el('div', 'pt-card-title', s.topModelsTitle))
       for (const m of stats.topModels) {
         const mRow = el('div', 'pt-cat-row')
-        const left = el('div', 'pt-cat-left')
+        const left = el('span', 'pt-cat-left')
         left.appendChild(
           makeBadge(
             m.agent === 'antigravity' ? 'AGY' : 'CDX',

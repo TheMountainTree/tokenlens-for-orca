@@ -1,4 +1,4 @@
-import type { DailyActivityBucket, TurnTelemetry } from '../protocol'
+import type { DailyActivityBucket, ChartTurn } from '../protocol'
 import { formatTokensShort } from './i18n'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
@@ -93,20 +93,25 @@ export function createContextRingSvg(params: {
 }
 
 /**
- * Renders a dual SVG chart tracking per-turn Context % and KV Hit % with
+ * Charts Context % and KV Hit % against the left axis and TPS against the right, with
  * compaction lines and cache-drop warning markers.
  */
-export function createDualTurnChartSvg(turns: readonly TurnTelemetry[]): SVGSVGElement {
+export function createDualTurnChartSvg(turns: readonly ChartTurn[], postCompact = false): SVGSVGElement {
   const width = 320
   const height = 112
   const padL = 26
-  const padR = 10
+  const slice = turns.slice(-36)
+  const speeds = slice.map(t => t.tps !== null && Number.isFinite(t.tps) && t.tps >= 0 ? t.tps : null)
+  const peak = Math.max(0, ...speeds.map(v => v ?? 0))
+  const step = 10 ** Math.floor(Math.log10(Math.max(1, peak))) / 5
+  const ceiling = Math.max(1, Math.ceil(peak / step) * step)
+  const hasTps = speeds.some(v => v !== null)
+  const padR = hasTps ? 32 : 10
   const padT = 10
   const padB = 18
-  const plotW = width - padL - padR
+  const plotW = width - padL - padR - (postCompact ? 8 : 0)
   const plotH = height - padT - padB
 
-  const slice = turns.slice(-36)
   const svg = svgEl('svg', {
     viewBox: `0 0 ${width} ${height}`,
     class: 'pt-dual-svg',
@@ -133,6 +138,14 @@ export function createDualTurnChartSvg(turns: readonly TurnTelemetry[]): SVGSVGE
     })
     lbl.textContent = `${pct}%`
     svg.appendChild(lbl)
+    if (hasTps) {
+      const right = svgEl('text', {
+        x: padL + plotW + (postCompact ? 11 : 5), y: y + 3, class: 'pt-axis-lbl pt-tps-label'
+      })
+      const tick = ceiling * pct / 100
+      right.textContent = tick < 10 ? String(Number(tick.toFixed(1))) : formatTokensShort(tick)
+      svg.appendChild(right)
+    }
   }
 
   if (slice.length === 0) return svg
@@ -143,6 +156,11 @@ export function createDualTurnChartSvg(turns: readonly TurnTelemetry[]): SVGSVGE
   }
   const yAt = (pct: number): number => padT + plotH - (Math.max(0, Math.min(100, pct)) / 100) * plotH
 
+  // The checkpoint follows the last measured turn. Do not invent a new data point.
+  if (postCompact) {
+    const x = padL + plotW + 6
+    svg.appendChild(svgEl('line', { x1: x, x2: x, y1: padT, y2: padT + plotH, class: 'pt-compact-line' }))
+  }
   // Compaction vertical markers
   slice.forEach((t, i) => {
     if (!t.flags.compacted) return
@@ -195,6 +213,28 @@ export function createDualTurnChartSvg(turns: readonly TurnTelemetry[]): SVGSVGE
     const [cx, cy] = kvPts[0].split(',')
     svg.appendChild(svgEl('circle', { cx, cy, r: 3, class: 'pt-kv-dot' }))
   }
+
+  // Break the line at missing measurements. Keep isolated samples visible.
+  const points: string[] = []
+  speeds.forEach((speed, i) => {
+    if (speed === null) return
+    const cx = xAt(i).toFixed(1)
+    const cy = yAt(100 * speed / ceiling).toFixed(1)
+    points.push(cx + ',' + cy)
+    if (speeds[i + 1] == null && points.length > 1) {
+      svg.appendChild(svgEl('polyline', {
+        points: points.join(' '), fill: 'none', class: 'pt-tps-line'
+      }))
+    }
+    const dot = svgEl('circle', {
+      cx, cy, r: points.length === 1 && speeds[i + 1] == null ? 2.5 : 1.6, class: 'pt-tps-dot'
+    })
+    const tip = svgEl('title')
+    tip.textContent = '#' + slice[i].index + ' · ' + speed.toFixed(1) + ' TPS'
+    dot.appendChild(tip)
+    svg.appendChild(dot)
+    if (speeds[i + 1] == null) points.length = 0
+  })
 
   // Cache-drop alert dots
   slice.forEach((t, i) => {

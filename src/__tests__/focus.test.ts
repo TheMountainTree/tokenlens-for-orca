@@ -31,6 +31,11 @@ test('follows the selected group from Codex to idle AGY and back without transcr
       assert.equal(reader.read('ws'), key === 'a' ? 'codex:one' : 'antigravity:two')
       assert.equal(reader.read('ws'), key === 'a' ? 'codex:one' : 'antigravity:two')
     }
+    domain.exec("UPDATE agent_session_records SET record_json=json_set(record_json,'$.conversationName','Chat') WHERE session_id=1")
+    assert.equal(reader.match('ws', 'Chat'), 'codex:one')
+    assert.equal(reader.match('elsewhere', 'Chat'), null)
+    domain.exec("UPDATE agent_session_records SET record_json=json_set(record_json,'$.conversationName','Chat')")
+    assert.equal(reader.match('ws', 'Chat'), null)
     domain.exec("UPDATE agent_session_records SET record_json=replace(record_json,'one','new') WHERE session_id=1")
     assert.equal(reader.read('ws'), 'codex:new')
     assert.equal(reader.read('elsewhere'), null)

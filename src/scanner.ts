@@ -285,7 +285,7 @@ export class LocalTranscriptScanner {
       const unchanged = cached && cached.mtimeMs === target.mtimeMs &&
         cached.size === target.size && cached.identity === target.identity
       // Keep the stamp paired with the data actually read, even if the transcript advances.
-      const deferDb = target.dbPath && cached?.dbStamp.split('|')[1] &&
+      const deferDb = target.dbPath && !(cached?.record?.postCompact && !unchanged) && cached?.dbStamp.split('|')[1] &&
         !options?.force && nowMs >= cached.dbReadAt && nowMs - cached.dbReadAt < 15_000
       const dbStamp = deferDb && cached ? cached.dbStamp : dbFileStamp(target.dbPath)
       if (

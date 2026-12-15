@@ -68,6 +68,7 @@ export interface TokenTotals {
 }
 
 export interface SessionSummary {
+  postCompact?: 'estimated' | 'pending'
   sessionKey: string
   sessionId: string
   agent: AgentKind
@@ -99,7 +100,18 @@ export interface SessionSummary {
   costUsd: number
 }
 
+export type ChartTurn = Pick<TurnTelemetry, 'index' | 'contextPercent' | 'kvHitPercent' | 'tps' | 'flags'>
+
+export interface SubagentView {
+  key: string
+  name: string
+  summary: Pick<SessionSummary, 'postCompact' | 'state' | 'shortModel' | 'contextUsed' | 'contextWindow' | 'contextPercent' |
+    'latestKvHitPercent' | 'latestTps' | 'turnCount' | 'latestTtftMs'> | null
+  turns: ChartTurn[]
+}
+
 export interface SessionDetail {
+  subagents: SubagentView[]
   summary: SessionSummary
   contextSource: 'sqlite' | 'codex-rollout' | 'transcript-estimate'
   contextCategories: ContextCategory[]
@@ -202,6 +214,7 @@ export interface DailyActivityBucket {
 export interface OverviewSnapshot {
   periods: Record<OverviewPeriod, PeriodStats>
   daily7d: DailyActivityBucket[]
+  daily42d: DailyActivityBucket[]
 }
 
 export interface PowertoolsSettingsView {

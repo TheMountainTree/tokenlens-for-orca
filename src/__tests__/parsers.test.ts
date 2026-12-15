@@ -285,3 +285,51 @@ test('AGY reuses decoded steps when SQLite adds branch and compaction metadata',
   assert.equal(second?.branch, 'new')
   assert.deepEqual(second, parseAntigravityTranscript(raw, updated))
 })
+
+describe('AGY checkpoint before the next inference', () => {
+  const options = { sessionId: 'compact', sourceFilePath: 'fixture.jsonl', mtimeMs: 1000 }
+  const first = { type: 'PLANNER_RESPONSE', input_tokens: 10000, cache_read_tokens: 80000, output_tokens: 500 }
+  const checkpoint = { type: 'CHECKPOINT', status: 'DONE', output_tokens: 2000, input_tokens: 93000 }
+  const steps = (...rows: object[]) => parseAgySteps([first, ...rows].map((r, step_index) =>
+    JSON.stringify({ step_index, ...r })).join('\n'))
+  const sqliteData = {
+    workspacePath: null, recordedBranch: null, stepTimings: new Map(), compactionSteps: [1],
+    generations: [{
+      index: 0, stepIndices: [0], modelName: 'agy', responseModel: 'agy', modelEnum: null,
+      providerInputTokens: 90000, inputTokens: 10000, cacheReadTokens: 80000,
+      outputTokens: 500, thinkingTokens: 0, ttftMs: null, streamingMs: 5000,
+      context: { usedTokens: 90000, maxTokens: 512000, categories: [
+        { key: 'sys', label: 'System Prompt', tokens: 4000, children: [] },
+        { key: 'chat', label: 'Chat Messages', tokens: 86000, children: [] }
+      ] }
+    }]
+  }
+  test('updates context without inventing a request, then reconciles only once', () => {
+    const opts = { ...options, sqliteData }
+    const before = mergeAgySteps(steps(), opts)!
+    const after = mergeAgySteps(steps(checkpoint), opts)!
+    assert.equal(after.postCompact, 'estimated')
+    assert.equal(after.contextUsed, 6000)
+    assert.equal(after.compactionCount, 1)
+    assert.equal(after.contextCategories.reduce((n, c) => n + c.tokens, 0), 6000)
+    assert.deepEqual(after.turns, before.turns)
+    assert.deepEqual(after.totals, before.totals)
+    const next = mergeAgySteps(steps(checkpoint, { ...first, input_tokens: 7000, cache_read_tokens: 0 }), opts)!
+    assert.equal(next.contextUsed, 7000)
+    assert.equal(next.postCompact, undefined)
+    assert.equal(next.compactionCount, 1)
+    assert.equal(next.turns[1].flags.compacted, true)
+    assert.equal(next.contextSource, 'transcript-estimate')
+  })
+  test('handles delayed SQLite and rejects unfinished or failed checkpoints', () => {
+    const pending = mergeAgySteps(steps(checkpoint), options)!
+    assert.equal(pending.postCompact, 'pending')
+    assert.equal(pending.contextPercent, null)
+    assert.equal(pending.compactionCount, 1)
+    for (const status of ['RUNNING', 'ERROR', 'CANCELED']) {
+      const rec = mergeAgySteps(steps({ ...checkpoint, status }), { ...options, sqliteData })!
+      assert.equal(rec.compactionCount, 0)
+      assert.equal(rec.contextUsed, 90000)
+    }
+  })
+})

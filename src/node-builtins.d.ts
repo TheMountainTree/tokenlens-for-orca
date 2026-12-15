@@ -121,3 +121,11 @@ declare module 'node:child_process' {
 declare module 'node:fs' {
   export function mkdirSync(path: string, options: { recursive: true }): void
 }
+declare module 'node:child_process' {
+  export function spawn(file: string, args: string[], options: { windowsHide: boolean; stdio: ['pipe', 'pipe', 'ignore'] }): {
+    stdin: { write(input: string): void; on(event: 'error', listener: () => void): void }
+    stdout: { on(event: 'data', listener: (chunk: Buffer) => void): void }
+    on(event: 'error' | 'exit', listener: () => void): void
+    kill(): void
+  }
+}

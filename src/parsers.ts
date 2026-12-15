@@ -17,6 +17,10 @@ import type {
 } from './protocol'
 
 export interface ParsedSessionRecord {
+  postCompact?: SessionSummary['postCompact']
+  parentKey?: string
+  subagentName?: string
+  childKeys?: string[]
   sessionKey: string
   sessionId: string
   agent: AgentKind
@@ -471,12 +475,23 @@ export function mergeAgySteps(parsedSteps: ReturnType<typeof parseAgySteps>, opt
   }
 
   const compactionSet = new Set<number>(sqlite?.compactionSteps ?? [])
+  // A completed transcript checkpoint can arrive before the next SQLite refresh.
+  for (const { stepIndex, obj } of parsedSteps) {
+    if (obj.type !== 'CHECKPOINT' || stepIndex < 0) continue
+    if (obj.status === 'DONE' && (asNonNegInt(obj.output_tokens) || compactionSet.has(stepIndex))) {
+      compactionSet.add(stepIndex)
+    } else if (obj.status && obj.status !== 'DONE') {
+      compactionSet.delete(stepIndex)
+    }
+  }
   const stepCreatedMs = new Map<number, number>()
   let createdAt = 0
   let updatedAt = 0
   let title: string | null = null
   let cwd: string | null = sqlite?.workspacePath ?? null
   let state: AgentRunState = 'done'
+  const childKeys = new Set<string>()
+  let pendingChildren = 0
   let isAuxiliary = false
   let maxStepSeen = -1
   let latestModel = ''
@@ -496,7 +511,9 @@ export function mergeAgySteps(parsedSteps: ReturnType<typeof parseAgySteps>, opt
 
     if (stepIndex >= maxStepSeen) {
       maxStepSeen = stepIndex
-      if (stepType === 'USER_INPUT') {
+      if (stepType === 'CHECKPOINT' && stepStatus === 'DONE') {
+        state = 'done'
+      } else if (stepType === 'USER_INPUT') {
         state = 'working'
       } else if (stepType === 'ERROR_MESSAGE' && stepStatus === 'DONE') {
         state = 'done'
@@ -522,6 +539,18 @@ export function mergeAgySteps(parsedSteps: ReturnType<typeof parseAgySteps>, opt
       }
     }
 
+    // Only accept explicit tool creation results, never arbitrary conversation references.
+    if (stepType === 'PLANNER_RESPONSE') {
+      pendingChildren = Array.isArray(obj.tool_calls)
+        ? obj.tool_calls.filter(call => call?.name === 'invoke_subagent').length : 0
+    } else if (pendingChildren && stepType === 'GENERIC' && typeof obj.content === 'string') {
+      const id = obj.content.match(/(?:^|\n)Created the following subagent:\s*\{\s*"conversationId":\s*"([a-f0-9-]{36})"/i)?.[1]
+      if (id && id !== options.sessionId) {
+        childKeys.add('antigravity:' + id)
+        pendingChildren--
+      }
+    }
+
     if (stepType === 'USER_INPUT') {
       const text = typeof obj.content === 'string' ? obj.content : ''
       if (stepIndex === 0 && isInternalHelperPrompt(text)) {
@@ -538,11 +567,17 @@ export function mergeAgySteps(parsedSteps: ReturnType<typeof parseAgySteps>, opt
   const turns: TurnTelemetry[] = []
   const explicitCompactionPositions = new Set<number>()
   let pendingCompaction = false
+  let checkpointCount = 0
+  let summaryTokens = 0
+  let lastCheckpoint = -1
 
   for (let i = 0; i < parsedSteps.length; i++) {
     const { stepIndex, obj } = parsedSteps[i]
     if (stepIndex >= 0 && compactionSet.has(stepIndex)) {
       pendingCompaction = true
+      lastCheckpoint = stepIndex
+      checkpointCount++
+      summaryTokens = asNonNegInt(obj.output_tokens)
     }
 
     const stepType = String(obj.type || '')
@@ -673,12 +708,36 @@ export function mergeAgySteps(parsedSteps: ReturnType<typeof parseAgySteps>, opt
       ? latestSqliteContextGen.context.maxTokens
       : latestTurn.contextWindow
 
+  // A checkpoint is a boundary, not an inference. Preserve request counts, TPS, KV and costs.
+  let contextUsed = latestTurn.contextUsed
+  let postCompact: SessionSummary['postCompact']
+  let composition = latestSqliteContextGen?.context ?? null
+  if (!pendingCompaction && lastCheckpoint >= 0 &&
+      !latestSqliteContextGen?.stepIndices.some(i => i >= lastCheckpoint)) {
+    // The transcript may have advanced while SQLite is still showing pre-compact categories.
+    composition = null
+  }
+  if (pendingCompaction) {
+    const fixed = composition?.categories.filter(c => c.tokens > 0 &&
+      ['System Prompt', 'Tools', 'Mcp Tools', 'Skills', 'Rules', 'Plugins', 'Subagents'].includes(c.label)) ?? []
+    const estimate = summaryTokens + fixed.reduce((total, group) => total + group.tokens, 0)
+    if (composition && summaryTokens && fixed.length && estimate < contextUsed) {
+      postCompact = 'estimated'
+      contextUsed = estimate
+      composition = { ...composition, usedTokens: estimate, categories: [...fixed,
+        { key: 'chat', label: 'Chat Messages', tokens: summaryTokens, children: [] }] }
+    } else {
+      postCompact = 'pending'
+      contextUsed = 0
+      composition = null
+    }
+  }
   const { source: contextSource, categories: contextCategories } = buildContextCategories({
     agent: 'antigravity',
-    contextUsed: latestTurn.contextUsed,
+    contextUsed,
     contextWindow: effectiveContextWindow,
-    weights: latestSqliteContextGen?.context?.categories.length ? undefined : agyWeights(parsedSteps, lastPlanner, compactionSet),
-    sqliteContext: latestSqliteContextGen?.context ?? null
+    weights: composition?.categories.length || postCompact ? undefined : agyWeights(parsedSteps, lastPlanner, compactionSet),
+    sqliteContext: composition
   })
 
   return {
@@ -694,11 +753,13 @@ export function mergeAgySteps(parsedSteps: ReturnType<typeof parseAgySteps>, opt
     sourceKindHint,
     state,
     isAuxiliary,
+    childKeys: [...childKeys],
     createdAt: createdAt || options.mtimeMs,
     updatedAt: updatedAt || options.mtimeMs,
-    contextUsed: latestTurn.contextUsed,
+    postCompact,
+    contextUsed,
     contextWindow: effectiveContextWindow,
-    contextPercent: computeContextPercent(latestTurn.contextUsed, effectiveContextWindow),
+    contextPercent: postCompact === 'pending' ? null : computeContextPercent(contextUsed, effectiveContextWindow),
     contextSource,
     contextCategories,
     latestKvHitPercent: latestTurn.kvHitPercent,
@@ -706,7 +767,7 @@ export function mergeAgySteps(parsedSteps: ReturnType<typeof parseAgySteps>, opt
     latestTps: latestTurn.tps,
     avgTps,
     latestTtftMs: latestTurn.ttftMs,
-    compactionCount,
+    compactionCount: compactionCount + checkpointCount - explicitCompactionPositions.size,
     cacheDropCount,
     totals,
     turns
@@ -738,6 +799,8 @@ export function parseCodexRollout(content: string, options: CodexOptions): Codex
 
 // Retain metadata and telemetry between appends, never the JSONL text.
 export function createCodexParser(options: CodexOptions) {
+  let parentKey: string | undefined
+  let subagentName: string | undefined
   let sessionId = options.fallbackSessionId
   let cwd: string | null = null
   let branch: string | null = null
@@ -807,6 +870,12 @@ export function createCodexParser(options: CodexOptions) {
         const threadSource = typeof payload.thread_source === 'string' ? payload.thread_source.trim() : ''
         const srcObj = payload.source && typeof payload.source === 'object' ? (payload.source as Record<string, unknown>) : null
         const subObj = srcObj?.subagent && typeof srcObj.subagent === 'object' ? (srcObj.subagent as Record<string, unknown>) : null
+        const spawn = subObj?.thread_spawn as Record<string, unknown> | undefined
+        if (typeof spawn?.parent_thread_id === 'string' && spawn.parent_thread_id && spawn.parent_thread_id !== sessionId) {
+          parentKey = 'codex:' + spawn.parent_thread_id
+          const name = spawn.agent_nickname || spawn.agent_role || spawn.agent_type
+          if (typeof name === 'string') subagentName = name.slice(0, 80)
+        }
         if (
           threadSource === 'guardian_review' ||
           threadSource === 'memory_consolidation' ||
@@ -1088,6 +1157,7 @@ export function createCodexParser(options: CodexOptions) {
         sourceKindHint,
         state,
         isAuxiliary,
+        parentKey, subagentName,
         createdAt: createdAt || mtimeMs,
         updatedAt: updatedAt || mtimeMs,
         contextUsed: latestTurn.contextUsed,
@@ -1138,6 +1208,7 @@ export function toSessionSummary(
     sourceKind: overrides?.sourceKind ?? record.sourceKindHint,
     updatedAt: record.updatedAt,
     createdAt: record.createdAt,
+    postCompact: record.postCompact,
     contextUsed: record.contextUsed,
     contextWindow: record.contextWindow,
     contextPercent: record.contextPercent,
@@ -1171,7 +1242,7 @@ export function exportSessionMarkdown(record: ParsedSessionRecord, content: stri
     `- **Engine**: ${record.agent === 'antigravity' ? 'Antigravity' : 'Codex'}`,
     `- **Session ID**: \`${record.sessionId}\``,
     `- **Model**: \`${record.model}\``,
-    `- **Context**: ${record.contextUsed.toLocaleString()}${record.contextWindow ? ` / ${record.contextWindow.toLocaleString()} (${record.contextPercent ?? 0}%)` : ''}`,
+    `- **Context**: ${record.postCompact === 'pending' ? '--' : (record.postCompact ? '≈' : '') + record.contextUsed.toLocaleString()}${record.contextWindow ? ` / ${record.contextWindow.toLocaleString()} (${record.contextPercent ?? "--"}%)` : ''}`,
     `- **Avg KV Hit**: ${record.avgKvHitPercent !== null ? `${record.avgKvHitPercent}%` : '--'} · **Compactions**: ${record.compactionCount} · **Cache Drops**: ${record.cacheDropCount}`,
     `- **Total Tokens**: ${record.totals.total.toLocaleString()} (Ref Cost: $${record.totals.costUsd.toFixed(4)})`,
     '',

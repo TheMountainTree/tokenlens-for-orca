@@ -317,14 +317,14 @@ function computePeriodStats(
   }
 }
 
-function buildDaily7d(nowMs: number, records: readonly ParsedSessionRecord[]): DailyActivityBucket[] {
+function buildDaily42d(nowMs: number, records: readonly ParsedSessionRecord[]): DailyActivityBucket[] {
   const todayStart = localDayStartMs(nowMs)
   const buckets = new Map<string, DailyActivityBucket>()
   const order: string[] = []
 
-  for (let offset = 6; offset >= 0; offset--) {
-    const dayMs = todayStart - offset * 24 * 3600 * 1000
-    const d = new Date(dayMs)
+  for (let offset = 41; offset >= 0; offset--) {
+    const d = new Date(todayStart)
+    const dayMs = d.setDate(d.getDate() - offset)
     const key = localDateKey(dayMs)
     const label = `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`
     order.push(key)
@@ -371,6 +371,7 @@ export function buildOverviewSnapshot(
 ): OverviewSnapshot {
   const dayStart = localDayStartMs(nowMs)
   const weekStart = dayStart - 6 * 24 * 3600 * 1000
+  const daily42d = buildDaily42d(nowMs, records)
   const monthStart = dayStart - 29 * 24 * 3600 * 1000
   return {
     periods: {
@@ -378,7 +379,8 @@ export function buildOverviewSnapshot(
       week: computePeriodStats('week', weekStart, records),
       month: computePeriodStats('month', monthStart, records)
     },
-    daily7d: buildDaily7d(nowMs, records)
+    daily42d,
+    daily7d: daily42d.slice(-7)
   }
 }
 
@@ -504,7 +506,26 @@ export function buildPowertoolsSnapshot(params: {
       allTurns.length > DEFAULT_MAX_TURNS_IN_DETAIL
         ? allTurns.slice(-DEFAULT_MAX_TURNS_IN_DETAIL)
         : allTurns
+    const children = new Set(selectedItem.record.childKeys)
+    const byKey = new Map(enriched.map(item => [item.record.sessionKey, item]))
+    for (const { record } of enriched) {
+      if (record.parentKey === selectedItem.record.sessionKey) children.add(record.sessionKey)
+    }
     activeSession = {
+      subagents: [...children].map(key => {
+        const item = byKey.get(key)
+        const name = item?.record.subagentName || key.split(':')[1].slice(0, 8)
+        if (!item) return { key, name, summary: null, turns: [] }
+        const { postCompact, state, shortModel, contextUsed, contextWindow, contextPercent,
+          latestKvHitPercent, latestTps, turnCount, latestTtftMs } = item.summary
+        return {
+          key, name,
+          summary: { postCompact, state, shortModel, contextUsed, contextWindow, contextPercent,
+            latestKvHitPercent, latestTps, turnCount, latestTtftMs },
+          turns: item.record.turns.slice(-36).map(({ index, contextPercent, kvHitPercent, tps, flags }) =>
+            ({ index, contextPercent, kvHitPercent, tps, flags }))
+        }
+      }),
       summary: selectedItem.summary,
       contextSource: selectedItem.record.contextSource,
       contextCategories: selectedItem.record.contextCategories,
@@ -536,6 +557,10 @@ export function buildPowertoolsSnapshot(params: {
 
   // Guard strictly under Orca's 256 KiB panel IPC limit
   if (snapshot.activeSession && Buffer.byteLength(JSON.stringify(snapshot), 'utf8') > MAX_SNAPSHOT_IPC_BYTES) {
+    // Keep each child's latest metrics even if its history exceeds the bridge budget.
+    if (snapshot.activeSession.subagents.length) {
+      snapshot.activeSession.subagents = snapshot.activeSession.subagents.map(s => ({ ...s, turns: [] }))
+    }
     let cap = 60
     while (cap >= 15 && snapshot.activeSession && Buffer.byteLength(JSON.stringify(snapshot), 'utf8') > MAX_SNAPSHOT_IPC_BYTES) {
       snapshot = {
@@ -577,7 +602,8 @@ export function buildStatusBarItems(snapshot: PowertoolsSnapshot): StatusBarPayl
   let ctxTooltip = 'Antigravity & Codex Context & KV Cache · Click to refresh'
 
   if (active) {
-    const usedStr = formatCompactTokens(active.contextUsed)
+    const usedStr = active.postCompact === 'pending' ? '--' :
+      (active.postCompact ? '≈' : '') + formatCompactTokens(active.contextUsed)
     const winStr = active.contextWindow ? `/${formatCompactTokens(active.contextWindow)}` : ''
     const pctStr = active.contextPercent !== null ? ` (${Math.round(active.contextPercent)}%)` : ''
     const kvStr = active.latestKvHitPercent !== null ? `${Math.round(active.latestKvHitPercent)}%` : '--'
@@ -600,7 +626,7 @@ export function buildStatusBarItems(snapshot: PowertoolsSnapshot): StatusBarPayl
     }
 
     ctxTooltip = clampStr(
-      `${active.shortModel} · Ctx ${active.contextUsed.toLocaleString()}${active.contextWindow ? `/${active.contextWindow.toLocaleString()}` : ''} · KV ${kvStr} (Avg ${active.avgKvHitPercent ?? '--'}%) · Compactions ${active.compactionCount} · Drops ${active.cacheDropCount}`,
+      `${active.shortModel} · Ctx ${active.postCompact ? usedStr : active.contextUsed.toLocaleString()}${active.contextWindow ? `/${active.contextWindow.toLocaleString()}` : ''} · KV ${kvStr} (Avg ${active.avgKvHitPercent ?? '--'}%) · Compactions ${active.compactionCount} · Drops ${active.cacheDropCount}`,
       256
     )
   }
