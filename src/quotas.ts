@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { statSync, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { CodexExtractedRateLimits } from './parsers'
@@ -371,7 +372,37 @@ export function parseAccountListQuotas(
   }
 }
 
+// Only project dated aggregates. Never forward plugin config, sessions or account details.
+export function parseMeter(raw: string): QuotasSnapshot['dshMeter'] {
+  const ledger = JSON.parse(raw)
+  const ref = ledger.balanceRef
+  const date = Object.keys(ledger.days ?? {}).filter(k => /^\d{4}-\d{2}-\d{2}$/.test(k)).sort().at(-1)
+  const row = date && ledger.days[date]
+  const reference = Number.isFinite(ref?.total) && /^[A-Z]{3}$/.test(ref.currency) &&
+    Number.isFinite(ref.at) && ref.at > 0 && ref.at < 8640000000000000
+    ? { total: ref.total, currency: ref.currency, at: ref.at } : null
+  const day = date && Number.isFinite(row?.cost) && Number.isSafeInteger(row.calls)
+    ? { date, calls: row.calls, usd: row.cost, cny: Number.isFinite(row.costCny) ? row.costCny : null } : null
+  return reference || day ? { reference, day } : undefined
+}
+
 export class QuotaFetcher {
+  private meterStamp = ''
+  private meter: QuotasSnapshot['dshMeter']
+  private readMeter() {
+    try {
+      const file = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'storages', 'cost-meter', 'ledger.json')
+      const stat = statSync(file)
+      if (stat.size > 32 * 1024 * 1024) return undefined
+      const stamp = stat.mtimeMs + ':' + stat.size
+      if (stamp !== this.meterStamp) {
+        this.meter = parseMeter(readFileSync(file, 'utf8'))
+        this.meterStamp = stamp
+      }
+      return this.meter
+    } catch { return undefined }
+  }
+
   private readonly runner: QuotaCliRunner
   private readonly ttlMs: number
   private lastPayload: unknown = null
@@ -407,6 +438,7 @@ export class QuotaFetcher {
     if (this.lastError && parsed.antigravity.status === 'unavailable' && !parsed.antigravity.error) {
       parsed.antigravity.error = this.lastError
     }
+    parsed.dshMeter = this.readMeter()
     return parsed
   }
 

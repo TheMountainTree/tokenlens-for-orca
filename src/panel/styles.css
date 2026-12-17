@@ -1,4 +1,6 @@
+.pt-badge-dsh { color: var(--pt-dsh); background: color-mix(in srgb, var(--pt-dsh) 12%, transparent); }
 :root {
+  --pt-dsh: #9680ee;
   color-scheme: light dark;
   --pt-agy: #3b82f6;
   --pt-codex: #10b981;

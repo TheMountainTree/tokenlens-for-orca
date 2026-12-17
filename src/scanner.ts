@@ -1,3 +1,5 @@
+import { readDsh } from './dsh'
+import { parseDsh } from './parsers'
 import { readCodexFile, type CodexCursor } from './codex-reader'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import os from 'node:os'
@@ -11,7 +13,7 @@ import {
 } from './parsers'
 
 export interface ScannerTarget {
-  agent: 'antigravity' | 'codex'
+  agent: 'antigravity' | 'codex' | 'dsh'
   sessionId: string
   identity?: string
   transcriptPath: string
@@ -241,6 +243,23 @@ export class LocalTranscriptScanner {
       }
     }
 
+    const root = path.join(this.env.DSH_HOME || path.join(this.homeDir, '.dsh'), 'sessions')
+    for (const project of safeReaddir(root)) {
+      if (!project.isDirectory()) continue
+      const dir = path.join(root, project.name)
+      for (const session of safeReaddir(dir)) {
+        if (!session.isDirectory()) continue
+        for (const name of ['session.v4.jsonl.zstd', 'session.v4.jsonl']) {
+          const transcriptPath = path.join(dir, session.name, name)
+          const st = safeStat(transcriptPath)
+          if (!st?.size) continue
+          pushTarget({ agent: 'dsh', sessionId: session.name, transcriptPath, identity: st.identity,
+            dbPath: null, mtimeMs: st.mtimeMs, size: st.size })
+          break
+        }
+      }
+    }
+
     const codexTargets: ScannerTarget[] = []
     for (const dir of collectCodexSessionDirs(this.homeDir, orcaDirs, this.env)) {
       walkCodexJsonlFiles(dir, codexTargets)
@@ -311,7 +330,9 @@ export class LocalTranscriptScanner {
         let rateLimits: CodexExtractedRateLimits | null = null
 
         let sqliteData: CacheItem['sqliteData'] = null
-        if (target.agent === 'antigravity') {
+        if (target.agent === 'dsh') {
+          record = parseDsh(readDsh(target.transcriptPath), target.transcriptPath, target.sessionId, target.mtimeMs, kvDropThresholdPercent)
+        } else if (target.agent === 'antigravity') {
           agySteps = (unchanged && cached ? cached.agySteps : undefined) ??
             parseAgySteps(readFileSync(target.transcriptPath, 'utf8'))
           sqliteData = deferDb && cached ? cached.sqliteData : target.dbPath ? readAgySqliteReadOnly(target.dbPath) : null

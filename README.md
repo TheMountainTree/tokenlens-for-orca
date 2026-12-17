@@ -74,3 +74,13 @@ Windows 版还会启动一个隐藏的 PowerShell 辅助进程，通过 UI Autom
 - 逐轮图新增 TPS 右轴。上下文分类默认收起子项，点击可查看明细。
 - Overview 新增 42 天 Token 用量热力图，包含缓存读取，与官方额度消耗口径不同。
 - AGY 压缩完成后更新计数。可估算时用 ≈ 标注上下文占用，下一次推理后用实测值校准。
+
+## DeepSeek Harness（DSH）
+
+自动读取 `~/.dsh/sessions` 下的 v4 JSONL 和 Zstandard 压缩会话。自定义目录可通过 Orca 进程的 `DSH_HOME` 指定。压缩格式需要宿主 Node 支持 Zstandard。可在 Context & KV、Requests 和 Overview 中筛选 DSH。模型首次报告用量后会话才会出现。
+
+上下文按未缓存输入、缓存读取和写入合计。TPS 按首个流式内容片段到消息结束的时间估算，包含推理输出。按可见的对话、系统提示词、技能、工具定义与结果估算上下文构成，未能归类的部分单独显示。支持子代理及团队成员关联，识别摘要压缩与裁剪事件。压缩后等待下一次用量报告。DSH 不参与费用和额度估算。
+
+如果安装了 [dsh-cost-meter](https://github.com/Han-1413141/dsh-cost-meter)，Quotas 会只读复用本地账本中的历史对账余额、记录时间和最近有记录日期的估算费用。账本覆盖范围取决于插件运行的 DSH 配置。TokenLens 不主动请求余额接口，不把账本用量重复计入 Overview。
+
+DSH 的事件处理参考 [dsh-context v0.88.0](https://github.com/bowenliang123/dsh-context/tree/v0.88.0/src/host) 的流式计时、会话用量与多代理关联逻辑，无需运行该插件。

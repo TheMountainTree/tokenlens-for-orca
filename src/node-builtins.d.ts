@@ -52,6 +52,7 @@ declare module 'node:fs' {
   export function statSync(path: string): Stats
   export function statSync(path: string, options: { bigint: true }): BigIntStats
   export function readdirSync(path: string, options: { withFileTypes: true }): Dirent[]
+  export function readFileSync(path: string): Buffer
   export function readFileSync(path: string, encoding: 'utf8'): string
   export function mkdtempSync(prefix: string): string
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void

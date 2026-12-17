@@ -5,7 +5,7 @@
   "id": "agy-codex-powertools",
   "name": "TokenLens for Orca",
   "version": "0.2.0",
-  "description": "Monitor Codex and Antigravity sessions in Orca with estimated context composition, KV cache diagnostics, request timing, quotas and usage trends.",
+  "description": "Monitor Codex, Antigravity and DeepSeek Harness sessions in Orca with estimated context composition, KV cache diagnostics, request timing, quotas and usage trends.",
   "author": {
     "name": "Local Workspace"
   },

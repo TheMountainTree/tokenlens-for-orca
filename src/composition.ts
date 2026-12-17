@@ -99,3 +99,47 @@ export class CodexComposition {
     this.usage = this.beforeOutput = undefined
   }
 }
+
+// DSH surface entries are keyed by sequence so pruning can remove their contribution.
+export class DshComposition {
+  private entries = new Map<number, ContentWeights>()
+  private definitions = 0
+  private counts = empty()
+
+  snapshot() {
+    return { ...this.counts, tools: this.counts.tools + this.definitions }
+  }
+
+  consume(type: string, seq: number, data: Item, op: unknown) {
+    const range = op as { op?: string; startSeq?: number; endSeq?: number } | null
+    const removed = new Set(Array.isArray(data.shadowedSeqs) ? data.shadowedSeqs : [])
+    if (range?.op === 'replace' && range.startSeq != null && range.endSeq != null) {
+      for (const key of this.entries.keys()) if (key >= range.startSeq && key <= range.endSeq) removed.add(key)
+    }
+    for (const key of removed) {
+      const old = this.entries.get(key)
+      if (!old) continue
+      for (const k of Object.keys(old) as (keyof ContentWeights)[]) this.counts[k] -= old[k]
+      this.entries.delete(key)
+    }
+    if (type === 'request/header') {
+      const tools = (data.header as Item)?.tools
+      if (Array.isArray(tools)) this.definitions = weight(tools)
+      return
+    }
+    if (!type.endsWith('/message') && type !== 'tool/result' && type !== 'compaction/summary') return
+    const w = empty()
+    const content = (data.message as Item)?.content ?? data.content ?? data.summary
+    for (const block of Array.isArray(content) ? content : [content]) {
+      const text = typeof block === 'string' ? block : block?.text
+      if (block?.type === 'tool-call' || block?.type === 'tool-addition') {
+        w.tools += weight(block.arguments ?? block.tool ?? block.name)
+      } else if (typeof text === 'string' && (!block?.type || block.type === 'text')) {
+        if (type === 'tool/result') w.tools += weight(text)
+        else message(w, text, type === 'system/message' || type === 'developer/message')
+      }
+    }
+    for (const k of Object.keys(w) as (keyof ContentWeights)[]) this.counts[k] += w[k]
+    this.entries.set(seq, w)
+  }
+}

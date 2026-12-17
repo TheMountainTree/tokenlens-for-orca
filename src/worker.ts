@@ -1,4 +1,5 @@
 import { watchChatTitle } from './uia'
+import { readDsh } from './dsh'
 import { readFileSync } from 'node:fs'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
@@ -369,7 +370,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (input.scope === 'workspace' || input.scope === 'all') {
       currentScope = input.scope
     }
-    if (input.agentFilter === 'all' || input.agentFilter === 'antigravity' || input.agentFilter === 'codex') {
+    if (input.agentFilter === 'all' || input.agentFilter === 'antigravity' || input.agentFilter === 'codex' || input.agentFilter === 'dsh') {
       currentAgentFilter = input.agentFilter
     }
     if (input.selectedSessionKey !== undefined) {
@@ -424,7 +425,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         return { ok: false, filename: 'session.md', markdown: '', error: 'Session not found' }
       }
       try {
-        const rawContent = readFileSync(match.sourceFilePath, 'utf8')
+        const rawContent = match.agent === 'dsh' ? readDsh(match.sourceFilePath) : readFileSync(match.sourceFilePath, 'utf8')
         const markdown = exportSessionMarkdown(match, rawContent)
         const safeSlug = match.sessionId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)
         return sanitizeJsonValue({

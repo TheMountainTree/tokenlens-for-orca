@@ -53,6 +53,7 @@ function connect(profile: Database, domain: Database) {
     if (cached !== undefined) return cached || null
     const row = lookup.get(tab, id)
     let key = ''
+    if (row?.provider === 'dsh' && row.native) key = 'dsh:' + row.native
     if (row?.provider === 'codex' && row.thread) key = 'codex:' + row.thread
     if (row?.provider === 'antigravity' && row.native) key = 'antigravity:' + row.native
     mappings.set(tab, key)
@@ -63,6 +64,7 @@ function connect(profile: Database, domain: Database) {
     const rows = titles.all(id, title)
     if (rows.length !== 1) return null
     const row = lookup.get(rows[0].tab_id, id)
+    if (row?.provider === 'dsh' && row.native) return 'dsh:' + row.native
     if (row?.provider === 'codex' && row.thread) return 'codex:' + row.thread
     if (row?.provider === 'antigravity' && row.native) return 'antigravity:' + row.native
     return null

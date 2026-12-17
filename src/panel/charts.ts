@@ -293,14 +293,14 @@ export function createDaily7dSvg(buckets: readonly DailyActivityBucket[]): SVGSV
 
   const maxTok = Math.max(
     1,
-    ...buckets.map((b) => b.agyTokens + b.codexTokens)
+    ...buckets.map((b) => b.agyTokens + b.codexTokens + b.dshTokens)
   )
 
   const colW = buckets.length > 0 ? plotW / buckets.length : plotW
   const barW = Math.max(10, Math.min(26, colW * 0.56))
 
   buckets.forEach((b, i) => {
-    const total = b.agyTokens + b.codexTokens
+    const total = b.agyTokens + b.codexTokens + b.dshTokens
     const cx = padL + i * colW + colW / 2
     const x = cx - barW / 2
     const agyH = (b.agyTokens / maxTok) * plotH
@@ -331,10 +331,14 @@ export function createDaily7dSvg(buckets: readonly DailyActivityBucket[]): SVGSV
         })
       )
     }
+    const dshH = b.dshTokens / maxTok * plotH
+    if (dshH > 0) svg.appendChild(svgEl('rect', {
+      x, y: baseY - agyH - cdxH - dshH, width: barW, height: Math.max(1.5, dshH), rx: 2, fill: 'var(--pt-dsh)'
+    }))
     if (total > 0) {
       const topLbl = svgEl('text', {
         x: cx.toFixed(1),
-        y: Math.max(9, baseY - agyH - cdxH - 3).toFixed(1),
+        y: Math.max(9, baseY - agyH - cdxH - dshH - 3).toFixed(1),
         'text-anchor': 'middle',
         class: 'pt-bar-val'
       })

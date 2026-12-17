@@ -1,3 +1,5 @@
+import { firstDshOutput } from './dsh'
+import { DshComposition } from './composition'
 import { agyWeights, CodexComposition, type ContentWeights } from './composition'
 import type { AgySqliteContext, AgySqliteGeneration, AgySqliteSnapshot } from './agy-sqlite'
 import {
@@ -1239,7 +1241,7 @@ export function exportSessionMarkdown(record: ParsedSessionRecord, content: stri
   const out: string[] = [
     `# ${record.title}`,
     '',
-    `- **Engine**: ${record.agent === 'antigravity' ? 'Antigravity' : 'Codex'}`,
+    `- **Engine**: ${record.agent === 'dsh' ? 'DeepSeek Harness' : record.agent === 'antigravity' ? 'Antigravity' : 'Codex'}`,
     `- **Session ID**: \`${record.sessionId}\``,
     `- **Model**: \`${record.model}\``,
     `- **Context**: ${record.postCompact === 'pending' ? '--' : (record.postCompact ? '≈' : '') + record.contextUsed.toLocaleString()}${record.contextWindow ? ` / ${record.contextWindow.toLocaleString()} (${record.contextPercent ?? "--"}%)` : ''}`,
@@ -1262,7 +1264,14 @@ export function exportSessionMarkdown(record: ParsedSessionRecord, content: stri
       continue
     }
 
-    if (record.agent === 'antigravity') {
+    if (record.agent === 'dsh') {
+      if (obj.type !== 'user/message' && obj.type !== 'assistant/message') continue
+      const data = obj.data as { content?: unknown; message?: { content?: unknown } }
+      const blocks = data?.message?.content ?? data?.content
+      const text = typeof blocks === 'string' ? blocks : Array.isArray(blocks)
+        ? blocks.filter(b => b?.type === 'text').map(b => b.text).join('\n') : ''
+      if (text) out.push(obj.type === 'user/message' ? '## User (' + (++messageIndex) + ')' : '### Assistant', '', text, '')
+    } else if (record.agent === 'antigravity') {
       const stepType = String(obj.type || '')
       if (stepType === 'USER_INPUT' && typeof obj.content === 'string') {
         const cleaned = cleanUserTextForMarkdown(obj.content)
@@ -1311,4 +1320,110 @@ export function exportSessionMarkdown(record: ParsedSessionRecord, content: stri
   }
 
   return out.join('\n')
+}
+
+export function parseDsh(content: string, sourceFilePath: string, fallbackId: string, mtimeMs: number, threshold = 25): ParsedSessionRecord | null {
+  const turns: TurnTelemetry[] = []
+  let sessionId = fallbackId, title = '', model = 'DeepSeek'
+  let cwd: string | null = null
+  let createdAt = mtimeMs, start = 0
+  let cap: number | null = null
+  let state: AgentRunState = 'done'
+  let auxiliary = false
+  let firstAttempt: number | undefined
+  let subagentName: string | undefined
+  const children = new Set<string>()
+  const composition = new DshComposition()
+  let weights = composition.snapshot()
+  let sequence = 0
+  const boundaries = new Set<number>()
+  for (const line of content.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const event = JSON.parse(line)
+    const d = event.data ?? {}
+    const time = asNonNegInt(event.time)
+    const seq = Number.isInteger(event.seq) ? event.seq : sequence
+    sequence++
+    if (event.type === 'assistant/message' && d.usage) weights = composition.snapshot()
+    composition.consume(String(event.type), seq, d, event.surfaceOp)
+    switch (event.type) {
+      case 'session':
+        sessionId = event.id || fallbackId
+        cwd = event.cwd || null
+        createdAt = asNonNegInt(event.createdAt) || mtimeMs
+        auxiliary = event.delegationDepth > 0
+        break
+      case 'session/title': title = String(d.title || '').slice(0, 120); break
+      case 'turn/start': state = 'working'; break
+      case 'turn/end': state = 'done'; break
+      case 'step/start': start = time; firstAttempt = undefined; break
+      case 'assistant/attempt': firstAttempt ??= firstDshOutput(d.stream); break
+      case 'session/end-seed':
+        if (d.inherited === true) {
+          turns.length = 0
+          boundaries.clear()
+          children.clear()
+        }
+        break
+      case 'subagent/catalog':
+      case 'team/member': {
+        const id = event.type === 'subagent/catalog' ? d.childId :
+          d.member?.phase === 'active' && d.member.id !== d.teamId ? d.member.id : null
+        if (typeof id === 'string' && id && id !== sessionId) children.add('dsh:' + id)
+        break
+      }
+      case 'subagent/descriptor':
+        auxiliary = true
+        if (typeof d.label === 'string') subagentName = d.label.slice(0, 80)
+        break
+      case 'compaction/prune':
+      case 'compaction/summary':
+        boundaries.add(turns.length)
+        break
+      case 'model/selection':
+      case 'request/context':
+        model = d.model || model
+        cap = asNonNegInt(d.contextWindow) || cap
+        break
+      case 'assistant/message': {
+        const u = d.usage
+        if (!u) break
+        const uncachedInput = asNonNegInt(u.inputTokens)
+        const cacheRead = asNonNegInt(u.cacheReadTokens)
+        const cacheWrite = asNonNegInt(u.cacheWriteTokens)
+        const output = asNonNegInt(u.outputTokens)
+        const contextUsed = uncachedInput + cacheRead + cacheWrite
+        if (!contextUsed && !output) break
+        const reasoning = Math.min(output, asNonNegInt(u.reasoningTokens))
+        const first = firstAttempt ?? firstDshOutput(d.stream)
+        firstAttempt = undefined
+        const durationMs = first && time > first ? time - first : null
+        const raw = String(d.message?.source?.model || model)
+        turns.push({
+          index: turns.length + 1, id: 'dsh-' + event.seq, timestampMs: time || mtimeMs,
+          model: raw, shortModel: formatShortModelName(raw), uncachedInput, cacheRead, cacheWrite,
+          output: output - reasoning, reasoning, totalTokens: contextUsed + output, contextUsed, contextWindow: cap,
+          contextPercent: computeContextPercent(contextUsed, cap), kvHitPercent: computeKvHitPercent(cacheRead, contextUsed),
+          durationMs, ttftMs: start && first !== undefined && first >= start ? first - start : null, tps: computeTps(output, durationMs),
+          costUsd: null, cacheSavingsUsd: null, flags: { compacted: false, cacheDrop: false, modelChanged: false }
+        })
+        start = 0
+      }
+    }
+  }
+  const last = turns.at(-1)
+  if (!last) return null
+  const diagnostics = applyTurnDiagnostics(turns, boundaries, threshold)
+  const pending = boundaries.has(turns.length)
+  if (pending) diagnostics.compactionCount++
+  const { categories } = buildContextCategories({ agent: 'dsh', contextUsed: last.contextUsed,
+    contextWindow: last.contextWindow, sqliteContext: null, weights })
+  return {
+    agent: 'dsh', sessionId, sessionKey: 'dsh:' + sessionId, title: title || 'DeepSeek ' + sessionId.slice(0, 8),
+    model: last.model, shortModel: last.shortModel, cwd, branch: null, sourceFilePath, sourceKindHint: 'external',
+    state, isAuxiliary: auxiliary, childKeys: [...children], subagentName, postCompact: pending ? 'pending' : undefined, createdAt, updatedAt: last.timestampMs, contextUsed: pending ? 0 : last.contextUsed,
+    contextWindow: last.contextWindow, contextPercent: pending ? null : last.contextPercent, contextSource: 'transcript-estimate',
+    contextCategories: pending ? [] : categories, latestKvHitPercent: last.kvHitPercent, latestTps: last.tps, latestTtftMs: last.ttftMs,
+    ...diagnostics, ...summarizeTurns(turns), turns
+  }
 }

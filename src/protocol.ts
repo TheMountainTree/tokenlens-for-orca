@@ -1,7 +1,7 @@
-export type AgentKind = 'antigravity' | 'codex'
+export type AgentKind = 'antigravity' | 'codex' | 'dsh'
 
 export type ScopeFilter = 'workspace' | 'all'
-export type AgentFilter = 'all' | 'antigravity' | 'codex'
+export type AgentFilter = 'all' | 'antigravity' | 'codex' | 'dsh'
 export type PanelTab = 'context' | 'requests' | 'quotas' | 'overview'
 export type OverviewPeriod = 'day' | 'week' | 'month'
 export type RequestFilter = 'all' | 'cacheDrop' | 'compacted' | 'modelChanged'
@@ -141,6 +141,10 @@ export interface QuotaBucketItem {
 }
 
 export interface QuotasSnapshot {
+  dshMeter?: {
+    reference: { total: number; currency: string; at: number } | null
+    day: { date: string; calls: number; usd: number; cny: number | null } | null
+  }
   antigravity: {
     status: 'ok' | 'unavailable' | 'error'
     accountLabel: string | null
@@ -206,6 +210,7 @@ export interface DailyActivityBucket {
   label: string
   agyTokens: number
   codexTokens: number
+  dshTokens: number
   agyCostUsd: number
   codexCostUsd: number
   requests: number

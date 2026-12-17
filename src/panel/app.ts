@@ -8,7 +8,8 @@ import type {
   QuotaBucketItem,
   RequestFilter,
   ScopeFilter,
-  SessionDetail
+  SessionDetail,
+  SnapshotQueryInput
 } from '../protocol'
 import { createContextRingSvg, createDaily7dSvg, createDualTurnChartSvg } from './charts'
 import {
@@ -31,7 +32,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node
 }
 
-function makeBadge(text: string, variant?: 'agy' | 'codex' | 'warn' | 'danger' | 'ok'): HTMLSpanElement {
+function makeBadge(text: string, variant?: 'dsh' | 'agy' | 'codex' | 'warn' | 'danger' | 'ok'): HTMLSpanElement {
   return el('span', variant ? `pt-badge pt-badge-${variant}` : 'pt-badge', text)
 }
 
@@ -113,32 +114,25 @@ function bootPanel(): void {
   let reqFilter: RequestFilter = 'all'
   let snapshot: PowertoolsSnapshot | null = null
   let exportFeedback = ''
+  let requestError = ''
   let pendingExport: { sessionKey: string; filename: string; markdown: string } | null = null
   let requestId = 0
 
-  async function requestSnapshot(opts?: {
-    scope?: ScopeFilter
-    agentFilter?: AgentFilter
-    selectedSessionKey?: string | null
-    forceRefresh?: boolean
-  }): Promise<void> {
+  async function requestSnapshot(opts: SnapshotQueryInput = {}): Promise<void> {
     const id = ++requestId
     try {
       const next = await orca.plugin.request(
-        opts?.forceRefresh ? 'powertools.refresh' : 'powertools.getSnapshot',
-        !snapshot && !opts?.forceRefresh ? {} : {
-          scope: opts?.scope ?? snapshot?.scope ?? 'workspace',
-          agentFilter: opts?.agentFilter ?? snapshot?.agentFilter ?? 'all',
-          selectedSessionKey: opts?.selectedSessionKey,
-          forceRefresh: Boolean(opts?.forceRefresh)
-        }
+        opts.forceRefresh ? 'powertools.refresh' : 'powertools.getSnapshot',
+        // Only send explicit changes. Orca rejects undefined and null clears the selection.
+        opts
       )
-      if (id !== requestId || (snapshot && snapshot.updatedAt > next.updatedAt)) return
-      snapshot = next
+      if (id !== requestId) return
+      requestError = ''
+      if (!snapshot || snapshot.updatedAt <= next.updatedAt) snapshot = next
       render()
     } catch (err) {
       if (id !== requestId) return
-      exportFeedback = err instanceof Error ? err.message : String(err)
+      requestError = err instanceof Error ? err.message : String(err)
       render()
     }
   }
@@ -201,8 +195,8 @@ function bootPanel(): void {
     top.appendChild(brand)
 
     const actions = el('div', 'pt-header-actions')
-    if (exportFeedback) {
-      actions.appendChild(el('span', 'pt-feedback', exportFeedback))
+    if (requestError || exportFeedback) {
+      actions.appendChild(el('span', 'pt-feedback', requestError || exportFeedback))
     }
     const refreshBtn = el('button', 'pt-btn', `↻ ${msg.refresh}`)
     refreshBtn.type = 'button'
@@ -262,7 +256,7 @@ function bootPanel(): void {
     const engines: Array<[AgentFilter, string]> = [
       ['all', msg.filterAll],
       ['antigravity', msg.filterAgy],
-      ['codex', msg.filterCodex]
+      ['codex', msg.filterCodex], ['dsh', 'DSH']
     ]
     for (const [ag, label] of engines) {
       const b = el('button', snap.agentFilter === ag ? 'pt-seg-btn is-active' : 'pt-seg-btn', label)
@@ -283,7 +277,7 @@ function bootPanel(): void {
       for (const s of snap.sessions) {
         const opt = document.createElement('option')
         opt.value = s.sessionKey
-        const tag = s.agent === 'antigravity' ? 'AGY' : 'CDX'
+        const tag = s.agent === 'dsh' ? 'DSH' : s.agent === 'antigravity' ? 'AGY' : 'CDX'
         const auxTag = s.isAuxiliary ? ' [Aux]' : ''
         const liveDot = s.running ? '● ' : ''
         const pct = s.contextPercent !== null ? ` · ${s.postCompact ? '≈' : ''}${Math.round(s.contextPercent)}%` : ''
@@ -425,8 +419,8 @@ function bootPanel(): void {
     ctxHdr.appendChild(el('span', 'pt-card-title', s.contextTitle))
     ctxHdr.appendChild(
       makeBadge(
-        sum.agent === 'antigravity' ? 'AGY' : 'Codex',
-        sum.agent === 'antigravity' ? 'agy' : 'codex'
+        sum.agent === 'dsh' ? 'DSH' : sum.agent === 'antigravity' ? 'AGY' : 'Codex',
+        sum.agent === 'dsh' ? 'dsh' : sum.agent === 'antigravity' ? 'agy' : 'codex'
       )
     )
     ctxCard.appendChild(ctxHdr)
@@ -778,6 +772,28 @@ function bootPanel(): void {
     topRow.appendChild(btn)
     out.push(topRow)
 
+    const meter = snap.quotas.dshMeter
+    if (meter) {
+      const zh = locale === 'zh-CN'
+      const card = el('section', 'pt-card')
+      const header = el('div', 'pt-card-hdr')
+      header.append(el('span', 'pt-card-title', 'DeepSeek Harness'), makeBadge('Cost Meter', 'dsh'))
+      card.appendChild(header)
+      if (meter.reference) {
+        const r = meter.reference
+        card.appendChild(makeMetaPair(zh ? '历史对账余额' : 'Historical balance', r.currency + ' ' + r.total.toFixed(4)))
+        card.appendChild(el('div', 'pt-feedback', new Date(r.at).toLocaleString() +
+          (zh ? ' · 非实时余额' : ' · Not live')))
+      }
+      if (meter.day) {
+        const d = meter.day
+        const cost = snap.settings.currency === 'CNY' && d.cny !== null
+          ? '¥' + d.cny.toFixed(4) : '$' + d.usd.toFixed(4)
+        card.appendChild(makeMetaPair(d.date + (zh ? ' 账本估算' : ' estimate'), cost))
+        card.appendChild(el('div', 'pt-feedback', d.calls + (zh ? ' 次调用 · 仅含 Cost Meter 已记录的用量' : ' calls · Cost Meter records only')))
+      }
+      out.push(card)
+    }
     const agy = snap.quotas.antigravity
     const agyBadge = agy.accountCount > 1 ? `${agy.accountCount} accounts` : null
     out.push(
@@ -813,7 +829,7 @@ function bootPanel(): void {
     const zh = locale === 'zh-CN'
     const card = el('section', 'pt-card')
     const header = el('div', 'pt-card-hdr')
-    const values = days.map(d => d.agyTokens + d.codexTokens)
+    const values = days.map(d => d.agyTokens + d.codexTokens + d.dshTokens)
     const peak = Math.max(...values)
     const best = days[values.lastIndexOf(peak)]
     header.append(el('span', 'pt-card-title', zh ? '每日用量 · 42 天' : 'Daily intensity · 42 days'),
@@ -833,7 +849,7 @@ function bootPanel(): void {
       const level = values[i] ? Math.max(1, Math.ceil(4 * Math.sqrt(values[i] / peak))) : 0
       const cell = el('button', 'pt-heat-cell pt-heat-' + level)
       cell.type = 'button'
-      cell.title = day.dateKey + ' · AGY ' + day.agyTokens.toLocaleString() + ' · Codex ' + day.codexTokens.toLocaleString()
+      cell.title = day.dateKey + ' · AGY ' + day.agyTokens.toLocaleString() + ' · Codex ' + day.codexTokens.toLocaleString() + ' · DSH ' + day.dshTokens.toLocaleString()
       cell.setAttribute('aria-label', describe(i))
       cell.addEventListener('click', () => select(i))
       cell.addEventListener('mouseenter', () => { info.textContent = describe(i) })
@@ -877,7 +893,7 @@ function bootPanel(): void {
     const engines: Array<[AgentFilter, string]> = [
       ['all', s.filterAll],
       ['antigravity', s.filterAgy],
-      ['codex', s.filterCodex]
+      ['codex', s.filterCodex], ['dsh', 'DSH']
     ]
     for (const [ag, label] of engines) {
       const btn = el('button', snap.agentFilter === ag ? 'pt-seg-btn is-active' : 'pt-seg-btn', label)
@@ -908,15 +924,18 @@ function bootPanel(): void {
     )
     addKpi(
       s.kpiCacheSaved,
-      formatCost(stats.cacheSavingsUsd, snap.settings.currency, snap.settings.usdToCnyRate)
+      snap.agentFilter === 'dsh' ? '—' : formatCost(stats.cacheSavingsUsd, snap.settings.currency, snap.settings.usdToCnyRate)
     )
     kpiCard.appendChild(grid)
     kpiCard.appendChild(
       makeMetaPair(
         s.kpiRefCost,
-        formatCost(stats.costUsd, snap.settings.currency, snap.settings.usdToCnyRate)
+        snap.agentFilter === 'dsh' ? '—' : formatCost(stats.costUsd, snap.settings.currency, snap.settings.usdToCnyRate)
       )
     )
+    if (snap.agentFilter === 'all' && stats.byAgent.some(a => a.agent === 'dsh' && a.requests)) {
+      kpiCard.appendChild(el('div', 'pt-feedback', locale === 'zh-CN' ? '费用和缓存节省不含 DSH' : 'Cost and savings exclude DSH'))
+    }
     out.push(kpiCard)
     if (snap.overview.daily42d?.length) out.push(renderIntensity(snap.overview.daily42d))
 
@@ -936,6 +955,7 @@ function bootPanel(): void {
       legend.appendChild(item)
     }
     addLeg('var(--pt-agy)', 'Antigravity')
+    addLeg('var(--pt-dsh)', 'DSH')
     addLeg('var(--pt-codex)', 'Codex')
     chartCard.appendChild(legend)
     out.push(chartCard)
@@ -948,8 +968,8 @@ function bootPanel(): void {
       const left = el('span', 'pt-cat-left')
       left.appendChild(
         makeBadge(
-          a.agent === 'antigravity' ? 'AGY' : 'Codex',
-          a.agent === 'antigravity' ? 'agy' : 'codex'
+          a.agent === 'dsh' ? 'DSH' : a.agent === 'antigravity' ? 'AGY' : 'Codex',
+          a.agent === 'dsh' ? 'dsh' : a.agent === 'antigravity' ? 'agy' : 'codex'
         )
       )
       left.appendChild(
@@ -960,7 +980,7 @@ function bootPanel(): void {
         el(
           'span',
           'pt-mono',
-          `${formatTokensShort(a.totalTokens)} · ${formatCost(a.costUsd, snap.settings.currency, snap.settings.usdToCnyRate)}`
+          `${formatTokensShort(a.totalTokens)} · ${a.agent === 'dsh' ? '—' : formatCost(a.costUsd, snap.settings.currency, snap.settings.usdToCnyRate)}`
         )
       )
       agentCard.appendChild(rowEl)
@@ -976,8 +996,8 @@ function bootPanel(): void {
         const left = el('span', 'pt-cat-left')
         left.appendChild(
           makeBadge(
-            m.agent === 'antigravity' ? 'AGY' : 'CDX',
-            m.agent === 'antigravity' ? 'agy' : 'codex'
+            m.agent === 'dsh' ? 'DSH' : m.agent === 'antigravity' ? 'AGY' : 'CDX',
+            m.agent === 'dsh' ? 'dsh' : m.agent === 'antigravity' ? 'agy' : 'codex'
           )
         )
         left.appendChild(el('span', undefined, m.shortModel))
@@ -1058,7 +1078,7 @@ function bootPanel(): void {
       render()
     })
     render()
-    void requestSnapshot({ forceRefresh: false })
+    void requestSnapshot()
   }
 }
 

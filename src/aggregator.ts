@@ -255,7 +255,7 @@ function computePeriodStats(
     }
   }
 
-  const byAgent: AgentStatsRow[] = (['antigravity', 'codex'] as const)
+  const byAgent: AgentStatsRow[] = (['antigravity', 'codex', 'dsh'] as const)
     .map((agent) => {
       const e = agentAcc.get(agent)
       if (!e) {
@@ -332,7 +332,7 @@ function buildDaily42d(nowMs: number, records: readonly ParsedSessionRecord[]): 
       dateKey: key,
       label,
       agyTokens: 0,
-      codexTokens: 0,
+      codexTokens: 0, dshTokens: 0,
       agyCostUsd: 0,
       codexCostUsd: 0,
       requests: 0
@@ -345,7 +345,9 @@ function buildDaily42d(nowMs: number, records: readonly ParsedSessionRecord[]): 
       const bucket = buckets.get(key)
       if (!bucket) continue
       bucket.requests += 1
-      if (rec.agent === 'antigravity') {
+      if (rec.agent === 'dsh') {
+        bucket.dshTokens += t.totalTokens
+      } else if (rec.agent === 'antigravity') {
         bucket.agyTokens += t.totalTokens
         if (t.costUsd !== null) bucket.agyCostUsd += t.costUsd
       } else {
@@ -514,7 +516,7 @@ export function buildPowertoolsSnapshot(params: {
     activeSession = {
       subagents: [...children].map(key => {
         const item = byKey.get(key)
-        const name = item?.record.subagentName || key.split(':')[1].slice(0, 8)
+        const name = item?.record.subagentName || key.split(':')[1].replace(/^session-/, '').slice(0, 8)
         if (!item) return { key, name, summary: null, turns: [] }
         const { postCompact, state, shortModel, contextUsed, contextWindow, contextPercent,
           latestKvHitPercent, latestTps, turnCount, latestTtftMs } = item.summary
@@ -607,7 +609,7 @@ export function buildStatusBarItems(snapshot: PowertoolsSnapshot): StatusBarPayl
     const winStr = active.contextWindow ? `/${formatCompactTokens(active.contextWindow)}` : ''
     const pctStr = active.contextPercent !== null ? ` (${Math.round(active.contextPercent)}%)` : ''
     const kvStr = active.latestKvHitPercent !== null ? `${Math.round(active.latestKvHitPercent)}%` : '--'
-    const engineTag = active.agent === 'antigravity' ? 'AGY' : 'CDX'
+    const engineTag = active.agent === 'dsh' ? 'DSH' : active.agent === 'antigravity' ? 'AGY' : 'CDX'
     ctxText = clampStr(`${engineTag} ${usedStr}${winStr}${pctStr} · KV ${kvStr}`, 64)
 
     const latestTurn: TurnTelemetry | undefined = snapshot.activeSession?.turns.at(-1)
