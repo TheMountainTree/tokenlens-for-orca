@@ -68,6 +68,12 @@ orca plugin dev unload . --json
 
 Windows 版还会启动一个隐藏的 PowerShell 辅助进程，通过 UI Automation 读取 Orca 标签页的选中状态和标题。标题能唯一匹配当前工作区的会话时，面板会提前切换，再通过 SQLite 校验。遇到同名会话、界面结构变化或辅助进程不可用时，仍可通过 SQLite 跟随标签页。
 
+## v0.3.0 更新
+
+- 新增 DeepSeek Harness 支持，可查看上下文占用与组成估算、KV 命中率、首个 Token 延迟和逐轮 TPS。
+- 支持从本地记录识别 DeepSeek Harness 子代理和上下文压缩事件，并将用量纳入 Overview 热力图。
+- 修复手动刷新时可能出现的 `Invalid input` 错误，保留当前会话和筛选条件。
+
 ## v0.2.0 更新
 
 - 在 Context & KV 中查看子代理各自的上下文、KV 命中率和 TPS。识别依赖本地日志中的父子关联和子会话记录。
