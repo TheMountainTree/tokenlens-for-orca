@@ -1057,7 +1057,6 @@ function bootPanel(): void {
     }
 
     frag.appendChild(main)
-    frag.appendChild(el('footer', 'pt-footer', msg.offlineNote))
     root.replaceChildren(frag)
     main.scrollTop = mainScroll
     if (document.scrollingElement) document.scrollingElement.scrollTop = scroll
