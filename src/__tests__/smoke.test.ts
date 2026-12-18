@@ -69,7 +69,7 @@ describe('Panel helpers and real local read-only scan smoke check', () => {
     })
 
     const barItems = buildStatusBarItems(snapshot)
-    assert.equal(barItems.length, 2)
+    assert.equal(barItems.length, 3)
     assert.ok(barItems[0].text.length <= 64)
     assert.ok(barItems[0].tooltip.length <= 256)
     assert.ok(barItems[1].text.length <= 64)

@@ -587,7 +587,7 @@ export function buildPowertoolsSnapshot(params: {
 }
 
 export interface StatusBarPayload {
-  id: 'context' | 'quota'
+  id: 'context' | 'quota' | 'cache'
   text: string
   tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
   tooltip: string
@@ -656,6 +656,21 @@ export function buildStatusBarItems(snapshot: PowertoolsSnapshot): StatusBarPayl
     256
   )
 
+  // Logged-in Codex/Work sessions use long-lived cache. AGY and DSH timers are
+  // deliberately marked as estimates because their exact server TTL is private.
+  const cacheItem = (() => {
+    if (!active || active.latestKvHitPercent === null) return { text: 'KV --', tone: 'neutral' as const, tooltip: 'No KV cache observation yet' }
+    if (active.agent === 'codex') return { text: 'KV ∞', tone: 'success' as const, tooltip: 'Codex logged-in cache is long-lived. KV hit is still measured per request.' }
+    const ttlMs = active.agent === 'antigravity' ? 5 * 60_000 : 24 * 60 * 60_000
+    const idleMs = Math.max(0, Date.now() - active.updatedAt)
+    const leftMs = Math.max(0, ttlMs - idleMs)
+    const min = Math.floor(leftMs / 60_000)
+    const sec = Math.floor(leftMs / 1000) % 60
+    const text = leftMs ? `KV ${min}:${String(sec).padStart(2, '0')}` : 'KV expired?'
+    const tone = leftMs === 0 ? 'danger' : leftMs < ttlMs * .2 ? 'warning' : 'neutral'
+    return { text, tone, tooltip: `${active.agent === 'antigravity' ? 'AGY' : 'DSH'} estimated cache idle timer. Exact TTL is not exposed. Last observation ${Math.round(idleMs / 1000)}s ago.` }
+  })()
+
   return [
     {
       id: 'context',
@@ -670,6 +685,11 @@ export function buildStatusBarItems(snapshot: PowertoolsSnapshot): StatusBarPayl
       tone: quotaTone,
       tooltip: quotaTooltip,
       visible: showStatusBarQuota
+    },
+    {
+      id: 'cache',
+      ...cacheItem,
+      visible: true
     }
   ]
 }

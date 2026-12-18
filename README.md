@@ -68,6 +68,11 @@ orca plugin dev unload . --json
 
 Windows 版还会启动一个隐藏的 PowerShell 辅助进程，通过 UI Automation 读取 Orca 标签页的选中状态和标题。标题能唯一匹配当前工作区的会话时，面板会提前切换，再通过 SQLite 校验。遇到同名会话、界面结构变化或辅助进程不可用时，仍可通过 SQLite 跟随标签页。
 
+## v0.4.0 更新
+
+- Orca 底部状态栏新增 KV Cache Timer。AGY 显示估算倒计时，DSH 显示较长时间范围的估算倒计时，登录版 Codex 显示长期缓存状态。
+- 缓存计时随活动标签页和现有 250ms 状态同步更新，临近估算期限时显示提醒色。
+
 ## v0.3.0 更新
 
 - 新增 DeepSeek Harness 支持，可查看上下文占用与组成估算、KV 命中率、首个 Token 延迟和逐轮 TPS。
