@@ -343,7 +343,7 @@ function bootPanel(): void {
     const header = el('button', 'pt-card-hdr')
     header.append(el('span', 'pt-card-title', zh ? '子代理' : 'Subagents'), makeBadge(String(detail.subagents.length)))
     const list = el('div', 'pt-sub-list')
-    disclosure(header, list, 'subagents')
+    disclosure(header, list, 'subagents', false)
     const labels = [zh ? '子代理' : 'Agent', zh ? '上下文' : 'Context', 'KV', 'TPS']
     const titles = el('div', 'pt-sub-row pt-feedback')
     for (const text of labels) titles.appendChild(el('span', undefined, text))
