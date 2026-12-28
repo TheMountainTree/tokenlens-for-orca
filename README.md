@@ -68,6 +68,10 @@ orca plugin dev unload . --json
 
 Windows 版还会启动一个隐藏的 PowerShell 辅助进程，通过 UI Automation 读取 Orca 标签页的选中状态和标题。标题能唯一匹配当前工作区的会话时，面板会提前切换，再通过 SQLite 校验。遇到同名会话、界面结构变化或辅助进程不可用时，仍可通过 SQLite 跟随标签页。
 
+## v0.4.4 更新
+
+- 修复状态栏 KV 倒计时跳秒问题：拆出纯内存 `buildCacheStatusBarItem` 并在 Worker 中增加按需启停、整秒相位对齐的轻量 `setTimeout` 链，仅在 AGY / DSH 活跃缓存未过期时按 1 秒平滑递减推送 `cache` 状态栏项，不触发文件扫描或配额查询；归零、切换到 Codex / 无缓存会话或停用插件时自动停表。
+
 ## v0.4.3 更新
 
 - 支持跟随 Bot 文件夹工作区对话切换（适配 `activeTabId` 为空时的 `unifiedTabs.lastFocusedAt` 与 `bots` 文档回退，并识别 Bot 标签页 UIA 标题与侧边栏切换）。

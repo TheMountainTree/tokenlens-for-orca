@@ -594,7 +594,61 @@ export interface StatusBarPayload {
   visible: boolean
 }
 
-export function buildStatusBarItems(snapshot: PowertoolsSnapshot): StatusBarPayload[] {
+export type CacheStatusBarSession = Pick<SessionSummary, 'agent' | 'latestKvHitPercent' | 'updatedAt'>
+
+export function getCacheRemainingMs(
+  active: CacheStatusBarSession | null,
+  nowMs = Date.now()
+): number | null {
+  if (!active || active.latestKvHitPercent === null || active.agent === 'codex') return null
+  const ttlMs = active.agent === 'antigravity' ? 5 * 60_000 : 24 * 60 * 60_000
+  const idleMs = Math.max(0, nowMs - active.updatedAt)
+  return Math.max(0, ttlMs - idleMs)
+}
+
+export function buildCacheStatusBarItem(
+  active: CacheStatusBarSession | null,
+  nowMs = Date.now()
+): StatusBarPayload {
+  // Logged-in Codex/Work sessions use long-lived cache. AGY and DSH timers are
+  // deliberately marked as estimates because their exact server TTL is private.
+  if (!active || active.latestKvHitPercent === null) {
+    return {
+      id: 'cache',
+      text: 'KV --',
+      tone: 'neutral',
+      tooltip: 'No KV cache observation yet',
+      visible: true
+    }
+  }
+  if (active.agent === 'codex') {
+    return {
+      id: 'cache',
+      text: 'KV ∞',
+      tone: 'success',
+      tooltip: 'Codex logged-in cache is long-lived. KV hit is still measured per request.',
+      visible: true
+    }
+  }
+  const ttlMs = active.agent === 'antigravity' ? 5 * 60_000 : 24 * 60 * 60_000
+  const idleMs = Math.max(0, nowMs - active.updatedAt)
+  const leftMs = Math.max(0, ttlMs - idleMs)
+  const elapsedSec = Math.floor(idleMs / 1000)
+  const leftSec = Math.ceil(leftMs / 1000)
+  const min = Math.floor(leftSec / 60)
+  const sec = leftSec % 60
+  const text = leftSec > 0 ? `KV ${min}:${String(sec).padStart(2, '0')}` : 'KV expired?'
+  const tone = leftSec === 0 ? 'danger' : leftSec < (ttlMs / 1000) * 0.2 ? 'warning' : 'neutral'
+  return {
+    id: 'cache',
+    text,
+    tone,
+    tooltip: `${active.agent === 'antigravity' ? 'AGY' : 'DSH'} estimated cache idle timer. Exact TTL is not exposed. Last observation ${elapsedSec}s ago.`,
+    visible: true
+  }
+}
+
+export function buildStatusBarItems(snapshot: PowertoolsSnapshot, nowMs = Date.now()): StatusBarPayload[] {
   const active = snapshot.activeSession?.summary ?? snapshot.sessions[0] ?? null
   const { contextWarnPercent, contextDangerPercent, showStatusBarQuota } = snapshot.settings
 
@@ -656,21 +710,6 @@ export function buildStatusBarItems(snapshot: PowertoolsSnapshot): StatusBarPayl
     256
   )
 
-  // Logged-in Codex/Work sessions use long-lived cache. AGY and DSH timers are
-  // deliberately marked as estimates because their exact server TTL is private.
-  const cacheItem = (() => {
-    if (!active || active.latestKvHitPercent === null) return { text: 'KV --', tone: 'neutral' as const, tooltip: 'No KV cache observation yet' }
-    if (active.agent === 'codex') return { text: 'KV ∞', tone: 'success' as const, tooltip: 'Codex logged-in cache is long-lived. KV hit is still measured per request.' }
-    const ttlMs = active.agent === 'antigravity' ? 5 * 60_000 : 24 * 60 * 60_000
-    const idleMs = Math.max(0, Date.now() - active.updatedAt)
-    const leftMs = Math.max(0, ttlMs - idleMs)
-    const min = Math.floor(leftMs / 60_000)
-    const sec = Math.floor(leftMs / 1000) % 60
-    const text = leftMs ? `KV ${min}:${String(sec).padStart(2, '0')}` : 'KV expired?'
-    const tone = leftMs === 0 ? 'danger' : leftMs < ttlMs * .2 ? 'warning' : 'neutral'
-    return { text, tone, tooltip: `${active.agent === 'antigravity' ? 'AGY' : 'DSH'} estimated cache idle timer. Exact TTL is not exposed. Last observation ${Math.round(idleMs / 1000)}s ago.` }
-  })()
-
   return [
     {
       id: 'context',
@@ -686,10 +725,6 @@ export function buildStatusBarItems(snapshot: PowertoolsSnapshot): StatusBarPayl
       tooltip: quotaTooltip,
       visible: showStatusBarQuota
     },
-    {
-      id: 'cache',
-      ...cacheItem,
-      visible: true
-    }
+    buildCacheStatusBarItem(active, nowMs)
   ]
 }

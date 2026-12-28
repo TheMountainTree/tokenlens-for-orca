@@ -3,9 +3,13 @@ import { readDsh } from './dsh'
 import { readFileSync } from 'node:fs'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
+  buildCacheStatusBarItem,
   buildPowertoolsSnapshot,
   buildStatusBarItems,
+  getCacheRemainingMs,
+  type CacheStatusBarSession,
   type OrcaHostContextData,
+  type StatusBarPayload,
   sanitizeJsonValue
 } from './aggregator'
 import { exportSessionMarkdown, type ParsedSessionRecord } from './parsers'
@@ -27,6 +31,105 @@ const IDLE_POLL_SECONDS = 15
 const HOST_RPC_TIMEOUT_MS = 4000
 const STATUS_BAR_TIMEOUT_MS = 2000
 const FORCE_QUOTA_WAIT_MS = 1500
+export const CACHE_TICK_BUFFER_MS = 20
+
+export function nextCacheTickDelayMs(leftMs: number): number {
+  return ((leftMs % 1000) || 1000) + CACHE_TICK_BUFFER_MS
+}
+
+export interface CacheTickerDeps<TTimer = ReturnType<typeof setTimeout>> {
+  now?: () => number
+  setTimer?: (fn: () => void, ms: number) => TTimer
+  clearTimer?: (handle: TTimer) => void
+  onTick: (item: StatusBarPayload) => Promise<number | null | void> | number | null | void
+}
+
+export function createCacheTicker<TTimer = ReturnType<typeof setTimeout>>(deps: CacheTickerDeps<TTimer>) {
+  const now = deps.now ?? Date.now
+  const setTimer =
+    deps.setTimer ??
+    (((fn: () => void, ms: number) => {
+      const handle = setTimeout(fn, ms)
+      if (typeof handle === 'object' && handle !== null && 'unref' in handle) {
+        ;(handle as { unref?: () => void }).unref?.()
+      }
+      return handle
+    }) as unknown as (fn: () => void, ms: number) => TTimer)
+  const clearTimer = deps.clearTimer ?? (clearTimeout as unknown as (handle: TTimer) => void)
+
+  let timer: TTimer | null = null
+  let currentActive: CacheStatusBarSession | null = null
+  let disposed = false
+  let inFlight = false
+  let pendingTick = false
+  let generation = 0
+
+  function stop(): void {
+    if (timer !== null) {
+      clearTimer(timer)
+      timer = null
+    }
+  }
+
+  function schedule(active: CacheStatusBarSession | null, referenceNowMs = now(), minDelayMs = 0): void {
+    stop()
+    currentActive = active
+    generation += 1
+    if (disposed || !active) return
+    const leftMs = getCacheRemainingMs(active, referenceNowMs)
+    if (leftMs === null || leftMs <= 0) return
+    const targetAt = referenceNowMs + nextCacheTickDelayMs(leftMs)
+    const delay = Math.max(1, minDelayMs, targetAt - now())
+    const gen = generation
+    timer = setTimer(() => {
+      timer = null
+      if (disposed || gen !== generation || !currentActive) return
+      void tick(gen)
+    }, delay)
+  }
+
+  async function tick(gen: number): Promise<void> {
+    if (disposed || gen !== generation || !currentActive) return
+    if (inFlight) {
+      pendingTick = true
+      return
+    }
+    const active = currentActive
+    inFlight = true
+    let backoffMs = 0
+    try {
+      const res = await deps.onTick(buildCacheStatusBarItem(active, now()))
+      if (typeof res === 'number' && Number.isFinite(res) && res > 0) {
+        backoffMs = res
+      }
+    } finally {
+      inFlight = false
+    }
+    if (disposed) return
+    if (pendingTick) {
+      pendingTick = false
+      if (currentActive && timer === null) schedule(currentActive, now(), backoffMs)
+      return
+    }
+    if (gen !== generation || currentActive !== active) return
+    schedule(active, now(), backoffMs)
+  }
+
+  function dispose(): void {
+    disposed = true
+    generation += 1
+    currentActive = null
+    pendingTick = false
+    stop()
+  }
+
+  return {
+    sync: (active: CacheStatusBarSession | null, referenceNowMs?: number) => schedule(active, referenceNowMs),
+    stop,
+    dispose,
+    isScheduled: () => timer !== null
+  }
+}
 
 let activeDeactivate: (() => void) | null = null
 
@@ -226,18 +329,38 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   const statusValues = new Map<string, string>()
-  async function syncStatusBar(snapshot: PowertoolsSnapshot): Promise<void> {
-    if (disposed || !orca.host.has('statusBar.update')) return
-    for (const item of buildStatusBarItems(snapshot)) {
-      try {
-        const value = JSON.stringify(item)
-        if (statusValues.get(item.id) === value) continue
-        await withTimeout(orca.host.call('statusBar.update', item), STATUS_BAR_TIMEOUT_MS, undefined)
-        statusValues.set(item.id, value)
-      } catch (err) {
-        orca.log(`statusBar.update(${item.id}) skipped: ${err instanceof Error ? err.message : String(err)}`)
+  async function updateStatusBarItem(item: StatusBarPayload): Promise<number | null> {
+    if (disposed || !orca.host.has('statusBar.update')) return null
+    try {
+      const value = JSON.stringify(item)
+      if (statusValues.get(item.id) === value) return null
+      await withTimeout(orca.host.call('statusBar.update', item), STATUS_BAR_TIMEOUT_MS, undefined)
+      statusValues.set(item.id, value)
+    } catch (err) {
+      orca.log(`statusBar.update(${item.id}) skipped: ${err instanceof Error ? err.message : String(err)}`)
+      const hostErr = err as { code?: unknown; retryAfterMs?: unknown } | null
+      if (hostErr?.code === 'rate_limited' && typeof hostErr.retryAfterMs === 'number' && hostErr.retryAfterMs > 0) {
+        return hostErr.retryAfterMs
       }
     }
+    return null
+  }
+
+  const cacheTicker = createCacheTicker({
+    onTick: (item) => updateStatusBarItem(item)
+  })
+
+  async function syncStatusBar(snapshot: PowertoolsSnapshot): Promise<void> {
+    if (disposed || !orca.host.has('statusBar.update')) {
+      cacheTicker.stop()
+      return
+    }
+    const nowMs = Date.now()
+    for (const item of buildStatusBarItems(snapshot, nowMs)) {
+      await updateStatusBarItem(item)
+    }
+    const active = snapshot.activeSession?.summary ?? snapshot.sessions[0] ?? null
+    cacheTicker.sync(active, nowMs)
   }
 
   function scheduleNextPoll(pollSeconds: number, hasWorkingAgent: boolean): void {
@@ -527,6 +650,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
 
   activeDeactivate = () => {
+    cacheTicker.dispose()
     stopUIA()
     clearInterval(focusTimer)
     chatReader.close()
