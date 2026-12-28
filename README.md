@@ -68,6 +68,13 @@ orca plugin dev unload . --json
 
 Windows 版还会启动一个隐藏的 PowerShell 辅助进程，通过 UI Automation 读取 Orca 标签页的选中状态和标题。标题能唯一匹配当前工作区的会话时，面板会提前切换，再通过 SQLite 校验。遇到同名会话、界面结构变化或辅助进程不可用时，仍可通过 SQLite 跟随标签页。
 
+## v0.4.3 更新
+
+- 支持跟随 Bot 文件夹工作区对话切换（适配 `activeTabId` 为空时的 `unifiedTabs.lastFocusedAt` 与 `bots` 文档回退，并识别 Bot 标签页 UIA 标题与侧边栏切换）。
+- 修复 Windows 下 `bun-aot/orca-runtime.exe` 运行环境无法定位 `resources/bin/orca.exe` 导致额度 CLI 调用失败的问题。
+- 提升后台刷新稳定性：为宿主 RPC 与状态栏更新增加超时保护、增量扫描改为异步分片让出事件循环、容忍 Codex 日志并发写入瞬态竞争、降低 SQLite 锁等待并增强 UIA 辅助进程的退避与自动重启。
+- 修复面板会话下拉框切换后失焦延迟刷新、热力图悬停边界异常，并在面板重新可见时自动刷新快照。
+
 ## v0.4.2 更新
 
 - 移除面板底部的只读、额度和费用说明文字，减少视觉噪声。

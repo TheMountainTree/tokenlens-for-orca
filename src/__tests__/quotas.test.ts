@@ -1,5 +1,5 @@
 import { assert, describe, test } from 'orca/testing'
-import { computeWeeklyPace, parseAccountListQuotas, QuotaFetcher } from '../quotas'
+import { computeWeeklyPace, parseAccountListQuotas, QuotaFetcher, resolveOrcaBinary } from '../quotas'
 
 describe('Quotas & 7-day pacing', () => {
   test('computeWeeklyPace classifies ahead, on-track, and under correctly', () => {
@@ -130,5 +130,26 @@ describe('Quota refresh and account selection', () => {
     assert.equal(cached.codex.buckets[0].usedPercent, 12)
     await fetcher.getQuotas(null, { nowMs: 32000 })
     assert.equal(calls, 3)
+  })
+
+  test('resolveOrcaBinary finds resources/bin/orca.exe from both Orca.exe and bun-aot/orca-runtime.exe', () => {
+    const existing = new Set([
+      'C:\\Users\\test\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe'
+    ])
+    const exists = (p: string) => existing.has(p)
+    if (process.platform === 'win32') {
+      assert.equal(
+        resolveOrcaBinary({}, 'C:\\Users\\test\\AppData\\Local\\Programs\\orca\\resources\\runtime\\bun-aot\\orca-runtime.exe', exists),
+        'C:\\Users\\test\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe'
+      )
+      assert.equal(
+        resolveOrcaBinary({}, 'C:\\Users\\test\\AppData\\Local\\Programs\\orca\\Orca.exe', exists),
+        'C:\\Users\\test\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe'
+      )
+      assert.equal(
+        resolveOrcaBinary({}, 'C:\\missing\\orca-runtime.exe', () => false),
+        'orca'
+      )
+    }
   })
 })

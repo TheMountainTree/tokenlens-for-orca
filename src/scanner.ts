@@ -278,6 +278,23 @@ export class LocalTranscriptScanner {
     return this.scanBatches(options, false).next().value
   }
 
+  async scanAsync(options?: ScanOptions, isCancelled?: () => boolean): Promise<ScanResult> {
+    const gen = this.scanBatches(options, true)
+    let step = gen.next()
+    while (!step.done) {
+      if (isCancelled?.()) return step.value
+      await new Promise<void>(resolve => {
+        const handle = setTimeout(resolve, 0)
+        if (typeof handle === 'object' && handle !== null && 'unref' in handle) {
+          ;(handle as { unref?: () => void }).unref?.()
+        }
+      })
+      if (isCancelled?.()) return step.value
+      step = gen.next()
+    }
+    return step.value
+  }
+
   *scanBatches(options?: ScanOptions, staged = true): Generator<ScanResult, ScanResult, void> {
     const nowMs = options?.nowMs ?? Date.now()
     const kvDropThresholdPercent = options?.kvDropThresholdPercent ?? 25
@@ -310,7 +327,7 @@ export class LocalTranscriptScanner {
       if (
         cached && unchanged &&
         cached.dbStamp === dbStamp &&
-        !(target.dbPath && !cached.sqliteData && (options?.force || nowMs - cached.dbReadAt >= 30_000)) &&
+        !(target.dbPath && !cached.sqliteData && (options?.force || nowMs - cached.dbReadAt >= 120_000)) &&
         cached.kvDropThresholdPercent === kvDropThresholdPercent
       ) {
         if (cached.record) records.push(cached.record)
@@ -378,14 +395,18 @@ export class LocalTranscriptScanner {
         ) {
           latestCodexRateLimits = rateLimits
         }
-      } catch {
-        // Never reuse a parser after a failed append. Preserve its last good snapshot.
-        this.cache.delete(cacheKey)
+      } catch (err) {
+        const transient = Boolean((err as { transient?: unknown } | null)?.transient)
+        // Preserve a valid cursor on pre-append concurrent-write races; otherwise drop
+        // the parser so a failed append can never poison subsequent incremental reads.
+        if (!transient || !cached) {
+          this.cache.delete(cacheKey)
+          errorCount += 1
+        }
         if (cached?.record) records.push(cached.record)
         if (cached?.rateLimits && (!latestCodexRateLimits || cached.rateLimits.updatedAt > latestCodexRateLimits.updatedAt)) {
           latestCodexRateLimits = cached.rateLimits
         }
-        errorCount += 1
       }
     }
 

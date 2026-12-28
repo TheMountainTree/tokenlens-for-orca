@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { statSync, readFileSync } from 'node:fs'
+import { existsSync, statSync, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { CodexExtractedRateLimits } from './parsers'
@@ -42,11 +42,28 @@ export function computeWeeklyPace(
   }
 }
 
-export function resolveOrcaBinary(env = process.env, execPath = process.execPath): string {
+export function resolveOrcaBinary(
+  env = process.env,
+  execPath = process.execPath,
+  exists: (p: string) => boolean = existsSync
+): string {
   if (env.ORCA_CLI_COMMAND?.trim()) return env.ORCA_CLI_COMMAND.trim()
   if (env.ORCA_BIN?.trim()) return env.ORCA_BIN.trim()
   if (process.platform === 'win32') {
-    return path.win32.join(path.win32.dirname(execPath), 'resources', 'bin', 'orca.exe')
+    // Worker host may run via resources/runtime/bun-aot/orca-runtime.exe instead of Orca.exe.
+    let dir = path.win32.dirname(execPath)
+    for (let depth = 0; depth < 6; depth++) {
+      for (const candidate of [
+        path.win32.join(dir, 'resources', 'bin', 'orca.exe'),
+        path.win32.join(dir, 'bin', 'orca.exe')
+      ]) {
+        if (exists(candidate)) return candidate
+      }
+      const parent = path.win32.dirname(dir)
+      if (!parent || parent === dir) break
+      dir = parent
+    }
+    return 'orca'
   }
   return 'orca'
 }

@@ -288,6 +288,7 @@ function bootPanel(): void {
       select.addEventListener('change', () => {
         pendingExport = null
         exportFeedback = ''
+        select.blur()
         void requestSnapshot({ selectedSessionKey: select.value })
       })
       sRow.appendChild(select)
@@ -853,7 +854,10 @@ function bootPanel(): void {
       cell.setAttribute('aria-label', describe(i))
       cell.addEventListener('click', () => select(i))
       cell.addEventListener('mouseenter', () => { info.textContent = describe(i) })
-      cell.addEventListener('mouseleave', () => { info.textContent = describe(days.findIndex(d => d.dateKey === intensityDate)) })
+      cell.addEventListener('mouseleave', () => {
+        const selectedIdx = days.findIndex(d => d.dateKey === intensityDate)
+        if (selectedIdx >= 0) info.textContent = describe(selectedIdx)
+      })
       grid.appendChild(cell)
     })
     const index = days.findIndex(d => d.dateKey === intensityDate)
@@ -1063,15 +1067,25 @@ function bootPanel(): void {
   }
 
   if (typeof orca !== 'undefined') {
+    let deferredOnSelectBlur = false
     orca.plugin.on('powertools.snapshot', (next) => {
       if (snapshot && snapshot.updatedAt > next.updatedAt) return
       snapshot = next
       const focused = document.activeElement
       if (focused instanceof HTMLSelectElement && root.contains(focused)) {
-        focused.addEventListener('blur', render, { once: true })
+        if (!deferredOnSelectBlur) {
+          deferredOnSelectBlur = true
+          focused.addEventListener('blur', () => {
+            deferredOnSelectBlur = false
+            render()
+          }, { once: true })
+        }
         return
       }
       render()
+    })
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) void requestSnapshot()
     })
     orca.on('theme', () => {
       render()

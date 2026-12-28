@@ -24,8 +24,36 @@ import { LocalTranscriptScanner, resolveOrcaDataDirs } from './scanner'
 import { createChatReader } from './active-chat'
 
 const IDLE_POLL_SECONDS = 15
+const HOST_RPC_TIMEOUT_MS = 4000
+const STATUS_BAR_TIMEOUT_MS = 2000
+const FORCE_QUOTA_WAIT_MS = 1500
 
 let activeDeactivate: (() => void) | null = null
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timeout = new Promise<T>(resolve => {
+    timer = setTimeout(() => resolve(fallback), ms)
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+      ;(timer as { unref?: () => void }).unref?.()
+    }
+  })
+  return Promise.race([
+    promise.finally(() => {
+      if (timer !== null) clearTimeout(timer)
+    }),
+    timeout
+  ])
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    const timer = setTimeout(resolve, ms)
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+      ;(timer as { unref?: () => void }).unref?.()
+    }
+  })
+}
 
 function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
   if (typeof raw !== 'number' && !(typeof raw === 'string' && raw.trim())) return fallback
@@ -76,12 +104,15 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let activeChat: string | null = null
   let preview: { key: string; until: number } | null = null
   let focusWorkspace: string | null = null
+  let lastObservedDbWorkspace: string | null = null
   function updateFocus(host: OrcaHostContextData): boolean {
     const workspace = host.focusedWorkspace?.id ?? null
     if (workspace !== focusWorkspace) {
       preview = null
       activeChat = null
+      currentSelectedKey = null
       focusWorkspace = workspace
+      lastObservedDbWorkspace = null
     }
     const saved = chatReader.read(workspace)
     if (preview && Date.now() >= preview.until) preview = null
@@ -131,11 +162,17 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   async function readHostContext(): Promise<OrcaHostContextData> {
     const [ctxRes, wsRes, agentsRes, histRes] = await Promise.allSettled([
-      orca.host.has('workspace.readContext') ? orca.host.call('workspace.readContext') : Promise.resolve(null),
-      orca.host.has('workspace.list') ? orca.host.call('workspace.list') : Promise.resolve({ workspaces: [] }),
-      orca.host.has('agents.list') ? orca.host.call('agents.list') : Promise.resolve({ agents: [] }),
+      orca.host.has('workspace.readContext')
+        ? withTimeout(orca.host.call('workspace.readContext'), HOST_RPC_TIMEOUT_MS, null)
+        : Promise.resolve(null),
+      orca.host.has('workspace.list')
+        ? withTimeout(orca.host.call('workspace.list'), HOST_RPC_TIMEOUT_MS, { workspaces: [] })
+        : Promise.resolve({ workspaces: [] }),
+      orca.host.has('agents.list')
+        ? withTimeout(orca.host.call('agents.list'), HOST_RPC_TIMEOUT_MS, { agents: [] })
+        : Promise.resolve({ agents: [] }),
       orca.host.has('agent.listSessions')
-        ? orca.host.call('agent.listSessions', { limit: 100 })
+        ? withTimeout(orca.host.call('agent.listSessions', { limit: 100 }), HOST_RPC_TIMEOUT_MS, { sessions: [] })
         : Promise.resolve({ sessions: [] })
     ])
 
@@ -195,7 +232,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       try {
         const value = JSON.stringify(item)
         if (statusValues.get(item.id) === value) continue
-        await orca.host.call('statusBar.update', item)
+        await withTimeout(orca.host.call('statusBar.update', item), STATUS_BAR_TIMEOUT_MS, undefined)
         statusValues.set(item.id, value)
       } catch (err) {
         orca.log(`statusBar.update(${item.id}) skipped: ${err instanceof Error ? err.message : String(err)}`)
@@ -327,28 +364,44 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const task = (async (): Promise<PowertoolsSnapshot> => {
       const [runtimeSettings, hostContext] = await Promise.all([readRuntimeSettings(), readHostContext()])
       if (disposed && latestSnapshot) return latestSnapshot
+      const onQuotaRefresh = () => {
+        if (!disposed && data) void syncStatusBar(project(data, true))
+      }
       const quotaTask = quotaFetcher.getQuotas(null, {
         force: options?.forceQuotas,
-        onRefresh: () => {
-          if (!disposed && data) void syncStatusBar(project(data, true))
-        }
+        onRefresh: onQuotaRefresh
       })
+      if (options?.forceQuotas) {
+        void quotaTask.then(onQuotaRefresh, () => {})
+      }
       const cold = !data && !options?.forceQuotas
       updateFocus(hostContext)
       const priority = sessionPriorities(hostContext)
       if (activeChat) priority.set(activeChat.split(':')[1], 5)
-      const batches = scanner.scanBatches({
+      const scanOpts = {
         kvDropThresholdPercent: runtimeSettings.kvDropThresholdPercent,
         priority,
         force: options?.forceQuotas
-      }, cold)
-      const scanRes = batches.next().value
-      await quotaTask
+      }
+      let scanRes: ReturnType<LocalTranscriptScanner['scan']>
+      let batches: ReturnType<LocalTranscriptScanner['scanBatches']> | null = null
+      if (cold) {
+        batches = scanner.scanBatches(scanOpts, true)
+        scanRes = batches.next().value
+      } else {
+        scanRes = await scanner.scanAsync(scanOpts, () => disposed)
+      }
+      if (options?.forceQuotas) {
+        await Promise.race([quotaTask.catch(() => {}), delayMs(FORCE_QUOTA_WAIT_MS)])
+      } else {
+        await quotaTask
+      }
+      if (disposed && latestSnapshot) return latestSnapshot
       latestRecords = scanRes.records
       data = { runtimeSettings, hostContext, scanRes }
       const snapshot = project(data, options?.broadcastPanel !== false)
       await syncStatusBar(snapshot)
-      if (scanRes.loadingHistory) scheduleHistory(data, batches)
+      if (batches && scanRes.loadingHistory) scheduleHistory(data, batches)
       else schedulePolling(data)
       return latestSnapshot ?? snapshot
     })()
@@ -450,10 +503,17 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.settings.onDidChange(queueRefresh)
   ]
 
-  // Tab changes within one workspace do not emit workspace.changed.
-  // Reuse parsed records and quotas, even when both agents are idle.
+  // Tab changes within one workspace do not emit workspace.changed, and some
+  // sidebar switches (e.g. Bot workspaces) may update profile-state ahead of host events.
   const focusTimer = setInterval(() => {
-    if (disposed || !data || !updateFocus(data.hostContext)) return
+    if (disposed || !data) return
+    const dbWs = chatReader.activeWorkspace()
+    if (dbWs && dbWs !== focusWorkspace && dbWs !== lastObservedDbWorkspace) {
+      lastObservedDbWorkspace = dbWs
+      queueRefresh()
+      return
+    }
+    if (!updateFocus(data.hostContext)) return
     void syncStatusBar(project(data, true))
   }, 250)
 

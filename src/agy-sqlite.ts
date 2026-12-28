@@ -510,7 +510,7 @@ function openReadOnlyDatabase(
 }
 
 function parseOpenDatabase(db: SqliteDatabase): AgySqliteSnapshot {
-  db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;')
+  db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=150;')
   const generations: AgySqliteGeneration[] = []
   try {
     for (const row of db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx').all()) {

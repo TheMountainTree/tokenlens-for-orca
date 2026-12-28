@@ -2,7 +2,8 @@ import { assert, describe, test } from 'orca/testing'
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readCodexFile, type CodexCursor } from '../codex-reader'
+import { readCodexFile, TransientRolloutReadError, type CodexCursor } from '../codex-reader'
+import { LocalTranscriptScanner } from '../scanner'
 import { parseCodexRollout } from '../parsers'
 
 function line(type: string, payload: object) {
@@ -72,5 +73,20 @@ describe('Incremental Codex JSONL', () => {
       assert.equal(rewritten.start, 0)
       assert.equal(rewritten.record?.turns[0].contextUsed, 400)
     })
+  })
+
+  test('TransientRolloutReadError carries transient flag and scanAsync matches scan', async () => {
+    const err = new TransientRolloutReadError('busy')
+    assert.equal(err.transient, true)
+    const dir = mkdtempSync(join(tmpdir(), 'orca-scan-async-'))
+    try {
+      const scanner = new LocalTranscriptScanner({ homeDir: dir, env: { ORCA_USER_DATA_PATH: dir, DSH_HOME: dir } })
+      const syncRes = scanner.scan()
+      const asyncRes = await scanner.scanAsync()
+      assert.deepEqual(asyncRes.records, syncRes.records)
+      assert.equal(asyncRes.loadingHistory, false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

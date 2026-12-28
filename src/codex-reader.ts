@@ -12,12 +12,20 @@ export interface CodexCursor {
   append: ReturnType<typeof createCodexParser>
 }
 
+export class TransientRolloutReadError extends Error {
+  readonly transient = true
+  constructor(message: string) {
+    super(message)
+    this.name = 'TransientRolloutReadError'
+  }
+}
+
 function readRange(fd: number, offset: number, length: number): Buffer {
   const bytes = Buffer.allocUnsafe(length)
   let n = 0
   while (n < length) {
     const got = readSync(fd, bytes, n, length - n, offset + n)
-    if (!got) throw new Error('Rollout truncated during read')
+    if (!got) throw new TransientRolloutReadError('Rollout truncated during read')
     n += got
   }
   return bytes
@@ -73,7 +81,7 @@ export function readCodexFile(
     const after = statSync(path)
     if (after.ino !== st.ino || after.dev !== st.dev || after.size < st.size ||
         (after.size === st.size && after.mtimeMs !== st.mtimeMs)) {
-      throw new Error('Rollout changed during read')
+      throw new TransientRolloutReadError('Rollout changed during read')
     }
     const parsed = next.append(bytes.subarray(0, end).toString('utf8'), st.mtimeMs)
     return { ...parsed, cursor: next, start }
